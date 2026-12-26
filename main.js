@@ -16,6 +16,8 @@ let activeReactionBar = null;
 let activeReactionTray = null;
 let leaveConfirmArmed = false;
 let leaveConfirmTimer = null;
+let nextConfirmArmed = false;
+let nextConfirmTimer = null;
 
 // Duplicate message prevention sets
 const renderedMessageIds = new Set();
@@ -255,6 +257,11 @@ function ensureChatEnhancementStyles() {
       transform:scale(1.12);
     }
 
+    .next-btn.armed {
+      background:rgba(155, 140, 245, .26) !important;
+      color:#e6dcff !important;
+    }
+
     .leave-btn.armed {
       background:rgba(235, 90, 120, .22) !important;
       color:#ff9eb5 !important;
@@ -363,12 +370,27 @@ function resetLeaveConfirm() {
   }
 }
 
+function resetNextConfirm() {
+  nextConfirmArmed = false;
+  clearTimeout(nextConfirmTimer);
+  nextConfirmTimer = null;
+
+  const btn = $('#nextBtn');
+  if (btn) {
+    btn.textContent = chatEnded ? '⟳ Find next stranger' : '⟳ Next stranger';
+    btn.classList.remove('armed');
+  }
+}
+
 document.addEventListener('click', e => {
   if (activeReactionBar && !e.target.closest('.eu-quick-reactions, .eu-react-corner')) {
     closeReactionBar();
   }
   if (leaveConfirmArmed && !e.target.closest('#leaveBtn')) {
     resetLeaveConfirm();
+  }
+  if (nextConfirmArmed && !e.target.closest('#nextBtn')) {
+    resetNextConfirm();
   }
 });
 
@@ -377,6 +399,7 @@ document.addEventListener('keydown', e => {
     closeReactionBar();
     closeReactionTray();
     resetLeaveConfirm();
+    resetNextConfirm();
   }
 });
 
@@ -405,6 +428,7 @@ function resetMessageTracking() {
   closeReactionBar();
   closeReactionTray();
   resetLeaveConfirm();
+  resetNextConfirm();
   lastMessageAt = null;
   lastMessageId = null;
   renderedMessageIds.clear();
@@ -1541,80 +1565,32 @@ document.addEventListener('visibilitychange',()=>{
   }
 });
 
-/* CUSTOM NEXT CONFIRMATION */
+/* INLINE NEXT CONFIRMATION */
 
 function confirmNext() {
   if (chatEnded) {
+    resetNextConfirm();
     nextStranger();
     return;
   }
 
-  ensureChatEnhancementStyles();
+  const btn = $('#nextBtn');
+  if (!btn) return;
 
-  if ($('#nextConfirm')) return;
+  if (!nextConfirmArmed) {
+    nextConfirmArmed = true;
+    btn.textContent = 'Sure, next?';
+    btn.classList.add('armed');
 
-  const overlay=document.createElement('div');
+    clearTimeout(nextConfirmTimer);
+    nextConfirmTimer = setTimeout(() => {
+      resetNextConfirm();
+    }, 3000);
+    return;
+  }
 
-  overlay.className='eu-confirm-backdrop';
-  overlay.id='nextConfirm';
-
-  overlay.innerHTML=`
-    <div class="eu-confirm-card"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="nextConfirmTitle">
-
-      <h3 id="nextConfirmTitle">
-        Find a new stranger?
-      </h3>
-
-      <p>
-        Are you sure you want to leave this conversation
-        and connect with someone new?
-        Your current chat will end for both people.
-      </p>
-
-      <div class="eu-confirm-actions">
-
-        <button type="button"
-          class="eu-confirm-cancel"
-          id="nextConfirmCancel">
-          Cancel
-        </button>
-
-        <button type="button"
-          class="eu-confirm-yes"
-          id="nextConfirmYes">
-          Yes, Next
-        </button>
-
-      </div>
-    </div>
-  `;
-
-  document.body.append(overlay);
-
-  const close=()=>overlay.remove();
-
-  $('#nextConfirmCancel').addEventListener('click',close);
-
-  $('#nextConfirmYes').addEventListener('click',()=>{
-    close();
-    nextStranger();
-  });
-
-  overlay.addEventListener('click',e=>{
-    if(e.target===overlay) close();
-  });
-
-  const onKey=e=>{
-    if(e.key==='Escape') {
-      close();
-      document.removeEventListener('keydown',onKey);
-    }
-  };
-
-  document.addEventListener('keydown',onKey);
+  resetNextConfirm();
+  nextStranger();
 }
 
 function confirmLeave() {
@@ -1741,6 +1717,8 @@ function strangerLeft(message='Stranger left the conversation.') {
 
   if(send) send.disabled=true;
   if(emoji) emoji.disabled=true;
+
+  resetNextConfirm();
 
   const next=$('#nextBtn');
 
