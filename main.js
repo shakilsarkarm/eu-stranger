@@ -4,6 +4,7 @@ import './style.css';
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const ADMIN_SECRET_HASH = '#/eu-secret-admin';
+const RULES_ACCEPTED_KEY = 'eu-rules-accepted-v1';
 const app = document.querySelector('#app');
 
 let supabase, adminSupabase, user, chatId = null;
@@ -14,13 +15,11 @@ let activeMemberCount = 1;
 let peakActiveMembersToday = 1;
 let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
-let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
-let activeReactionBar = null;
-let activeReactionTray = null;
-let leaveConfirmArmed = false;
-let leaveConfirmTimer = null;
-let nextConfirmArmed = false;
-let nextConfirmTimer = null;
+let lastMessageAt = null, replyTarget = null, typingTimeout = null;
+let activeReactionBar = null, activeReactionTray = null;
+let leaveConfirmArmed = false, leaveConfirmTimer = null;
+let nextConfirmArmed = false, nextConfirmTimer = null;
+let adminIncludeResolved = false, adminIncludeInactive = false;
 
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
@@ -31,78 +30,16 @@ const ABUSE_WARN_KEY = (uid) => `eu-abuse-warns-${uid || 'anon'}`;
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const normalizeForCheck = (text) =>
-  String(text || '')
-    .toLowerCase()
-    .normalize('NFKC')
-    .replace(/['’]/g, '')
-    .replace(/[_]+/g, ' ');
+  String(text || '').toLowerCase().normalize('NFKC').replace(/['’]/g, '').replace(/[_]+/g, ' ');
 
-const BN_ABUSE_WORDS = [
-  'bal', 'baal', 'baler', 'balchal', 'bal fal',
-  'banchod', 'b*nchod', 'ban*chod',
-  'madarchod', 'm*darchod',
-  'khanki', 'khankir', 'khankir pola', 'khankir-pola',
-  'choda', 'chudi', 'chud', 'chudir', 'chudir bhai', 'chudir-bhai',
-  'chodna', 'chodachudi', 'chodmarani', 'chud kha', 'chud-kha',
-  'haramjada', 'haramkhor', 'haramir', 'chup kor harami', 'chup-kor-harami',
-  'shala', 'shalar',
-  'kuttar baccha', 'kuttar-baccha',
-  'shuorer baccha', 'shuorer-baccha',
-  'bokachoda', 'gadhachoda', 'fokinni', 'luchcha', 'bolod', 'abal',
-  'beshya', 'magi', 'magir pola', 'magi-r-pola',
-  'bara', 'lund', 'hoga', 'pacha'
-];
+const BN_ABUSE_WORDS = ['bal','baal','baler','balchal','banchod','madarchod','khanki','khankir','choda','chudi','chud','haramjada','haramkhor','shala','bokachoda','fokinni','luchcha','bolod','abal','beshya','magi','bara','lund','hoga','pacha'];
+const EN_ABUSE_WORDS = ['fuck','fck','fuk','fucking','fucked','fucker','motherfucker','mf','shit','bullshit','bitch','btch','asshole','bastard','dick','cock','pussy','whore','slut','cunt','idiot','moron','retard'];
+const PHRASE_ABUSE_WORDS = ['fuck off','fuck you','go fuck yourself','shut the fuck up','stfu','gtfo','wtf','piss off','eat shit'];
 
-const EN_ABUSE_WORDS = [
-  'fuck', 'f*ck', 'f**k', 'fck', 'fuk', 'fukc', 'phuck', 'fuq', 'fk',
-  'fking', 'fkn', 'fucking', 'fucked', 'fucker', 'fuckers',
-  'motherfucker', 'mf', 'mofo', 'mfer',
-  'shit', 'sh*t', 'sht', 'sh1t', 'bullshit', 'shithead', 'sh*thead', 'shitface',
-  'dipshit', 'dumbfuck', 'fuckwit', 'fuckface',
-  'bitch', 'b*tch', 'btch', 'biatch', 'bich', 'bitches',
-  'asshole', 'a**hole', 'ashole', 'arse', 'asswipe', 'dumbass', 'jackass',
-  'bastard', 'b*stard', 'bastards', 'bastardly',
-  'dick', 'd*ck', 'dik', 'cock', 'c*ck', 'cocksucker',
-  'pussy', 'p*ssy', 'pusy',
-  'whore', 'wh*re', 'slut', 'sl*t', 'cunt', 'c*nt',
-  'prick', 'twat', 'wanker', 'tosser', 'douchebag', 'douche',
-  'faggot', 'f*ggot', 'fag', 'nigger', 'n*gger',
-  'idiot', 'moron', 'retard'
-];
-
-const PHRASE_ABUSE_WORDS = [
-  'fuck off', 'fuck-off', 'f*ck off', 'f*ck-off',
-  'fuck you', 'fuck-you', 'f*ck you', 'f*ck-you',
-  'go fuck yourself', 'go-fuck-yourself',
-  'shut the fuck up', 'shut-the-fuck-up',
-  'stfu', 'gtfo', 'wtf', 'ffs', 'idgaf',
-  'pos', 'sob',
-  'piss off', 'piss-off',
-  'screw you', 'screw-you',
-  'eat shit', 'eat-shit',
-  'kiss my ass', 'kiss-my-ass',
-  'piece of shit', 'piece-of-shit',
-  'holy shit', 'holy-shit',
-  'what the fuck', 'what-the-fuck',
-  'for fucks sake', 'for-fucks-sake',
-  'dont give a fuck', 'dont-give-a-fuck',
-  'dont give a shit', 'dont-give-a-shit'
-];
-
-const buildWordRegex = (words) => {
-  const pattern = words
-    .map((w) => escapeRegex(w).replace(/\\\*/g, '[a-z0-9*]*').replace(/[-\s]+/g, '[\\s-]+'))
-    .join('|');
-  return new RegExp(`(?<![a-z0-9])(?:${pattern})(?![a-z0-9])`, 'i');
-};
-
-const ABUSE_PATTERNS = [
-  buildWordRegex(BN_ABUSE_WORDS),
-  buildWordRegex(EN_ABUSE_WORDS),
-  buildWordRegex(PHRASE_ABUSE_WORDS)
-];
-
+const buildWordRegex = (words) => new RegExp(`(?<![a-z0-9])(?:${words.map((w) => escapeRegex(w).replace(/[-\s]+/g, '[\\s-]+')).join('|')})(?![a-z0-9])`, 'i');
+const ABUSE_PATTERNS = [buildWordRegex(BN_ABUSE_WORDS), buildWordRegex(EN_ABUSE_WORDS), buildWordRegex(PHRASE_ABUSE_WORDS)];
 const isAbusive = (text) => ABUSE_PATTERNS.some((re) => re.test(normalizeForCheck(text)));
+
 const ANY_NUMBER_PATTERN = /[\d\u09E6-\u09EF\u0660-\u0669]/;
 const USERNAME_HANDLE_PATTERN = /(^|[\s([{"'.,!?؛:])@[a-z0-9._-]{1,}/i;
 const PHONE_NUMBER_PATTERN = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,4}[\s.-]?\d{3,5}/;
@@ -111,30 +48,29 @@ const containsAnyNumber = (text) => ANY_NUMBER_PATTERN.test(String(text || '').n
 const containsUsername = (text) => USERNAME_HANDLE_PATTERN.test(String(text || '').normalize('NFKC').toLowerCase());
 const containsPhoneNumber = (text) => {
   const cleaned = String(text || '').trim();
-  if (!cleaned || cleaned.replace(/\D/g, '').length < 7) return false;
-  return PHONE_NUMBER_PATTERN.test(cleaned);
+  return cleaned.replace(/\D/g, '').length >= 7 && PHONE_NUMBER_PATTERN.test(cleaned);
 };
 
 const RECENT_EMOJI_KEY = 'eu-recent-emojis';
 const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
 const WHATSAPP_EMOJI_GROUPS = [
-  { label: 'Reactions & Love', items: ['❤️','🩷','💜','💙','💚','💛','🧡','🖤','🤍','💔','💕','💖','💗','💘','💝','😍','🥰','😘','🤩','🔥','✨','💯','🎉','🥳','👏','🙌','👍','👎','👌','✌️','🤞','🤝','🙏'] },
-  { label: 'Smileys', items: ['😀','😃','😄','😁','😆','😅','🤣','😂','🙂','😉','😊','😇','😋','😜','🤪','🤨','🧐','🤓','😎','🤗','🤭','🤫','🤔','😐','😑','😶','🙄','😏','😒','😔','😪','🤤','😴'] },
-  { label: 'Moods', items: ['😷','🤒','🤕','🤢','🤮','🥵','🥶','🥴','😵','🤯','🤠','🥺','😢','😭','😤','😠','😡','🤬','😈','💀','💩','🤡','👻','👽','🤖'] },
-  { label: 'Fun & Extras', items: ['🎈','🎁','🎊','🏆','⚽','🏀','🎮','🎵','🎶','🍕','🍔','🍟','☕','🧋','🍺','🌸','🌹','🌺','🌙','⭐','☀️','🌈','⚡','💎'] }
+  { label: 'Reactions & Love', items: ['❤️','🩷','💜','💙','💚','💛','🧡','🔥','✨','💯','🎉','👏','🙌','👍','👎','👌','✌️','🙏'] },
+  { label: 'Smileys', items: ['😀','😃','😄','😁','😅','🤣','😂','🙂','😉','😊','😇','😋','😜','😎','🤗','🤔','😐','🙄','😒','😔','😴'] },
+  { label: 'Moods', items: ['😷','🤒','🤢','🤮','🥵','🥶','🤯','🥺','😢','😭','😤','😠','😡','🤬','😈','💀','👻','🤖'] },
+  { label: 'Fun & Extras', items: ['🎈','🎁','🏆','⚽','🎮','🎵','🍕','🍔','☕','🌸','🌹','🌙','⭐','🌈','⚡','💎'] }
 ];
 
 const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const time = (v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const $ = (s) => document.querySelector(s);
 
+function hasAcceptedRules() { return localStorage.getItem(RULES_ACCEPTED_KEY) === '1'; }
+function markRulesAccepted() { localStorage.setItem(RULES_ACCEPTED_KEY, '1'); }
+
 function getDhakaDateOffset(daysAgo = 0) {
   const now = new Date(Date.now() - daysAgo * 86400000);
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-  const y = parts.find((p) => p.type === 'year')?.value;
-  const m = parts.find((p) => p.type === 'month')?.value;
-  const d = parts.find((p) => p.type === 'day')?.value;
-  return `${y}-${m}-${d}`;
+  return `${parts.find((p) => p.type === 'year')?.value}-${parts.find((p) => p.type === 'month')?.value}-${parts.find((p) => p.type === 'day')?.value}`;
 }
 
 function getAdminClient() {
@@ -147,7 +83,7 @@ function getAdminClient() {
 }
 
 function euLogoSvg() {
-  return `<svg class="eu-logo-svg" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true"><defs><linearGradient id="euLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9b8cf5"/><stop offset="100%" stop-color="#d99adf"/></linearGradient></defs><circle cx="18" cy="18" r="16.5" fill="url(#euLogoGrad)"/><circle cx="18" cy="18" r="12.2" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="1.2" stroke-dasharray="2.2 3.1"/><text x="18" y="21.5" text-anchor="middle" fill="#1d152e" font-family="system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.6">EU</text></svg>`;
+  return `<svg class="eu-logo-svg" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true"><defs><linearGradient id="euLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9b8cf5"/><stop offset="100%" stop-color="#d99adf"/></linearGradient></defs><circle cx="18" cy="18" r="16.5" fill="url(#euLogoGrad)"/><text x="18" y="21.5" text-anchor="middle" fill="#1d152e" font-family="system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.6">EU</text></svg>`;
 }
 
 function getRecentEmojis() {
@@ -164,9 +100,9 @@ function buildEmojiPickerHtml(activeGroupIndex = 0) {
   const safeIdx = Math.max(0, Math.min(activeGroupIndex, groups.length - 1));
   const group = groups[safeIdx];
   return `
-    <div class="eu-emoji-tabs" role="tablist" aria-label="Emoji categories">
-      ${groups.map((g, i) => `<button type="button" role="tab" aria-selected="${i === safeIdx}" class="${i === safeIdx ? 'active' : ''}" data-emoji-tab="${i}" title="${esc(g.label)}">${esc(g.items[0] || '😀')}</button>`).join('')}
-      <button type="button" id="closeEmojiPicker" aria-label="Close emoji picker">✕</button>
+    <div class="eu-emoji-tabs" role="tablist">
+      ${groups.map((g, i) => `<button type="button" role="tab" class="${i === safeIdx ? 'active' : ''}" data-emoji-tab="${i}">${esc(g.items[0] || '😀')}</button>`).join('')}
+      <button type="button" id="closeEmojiPicker">✕</button>
     </div>
     <div class="eu-emoji-scroll">
       <div class="eu-emoji-label">${esc(group.label)}</div>
@@ -193,18 +129,13 @@ function ensureChatEnhancementStyles() {
   const style = document.createElement('style');
   style.id = 'eu-chat-enhancements';
   style.textContent = `
-    .brand-mini { display:inline-flex !important; align-items:center !important; gap:9px !important; }
-    .eu-logo-svg { flex:0 0 auto; border-radius:999px; box-shadow:0 4px 14px rgba(155,140,245,.32); }
+    .brand-mini { display:inline-flex !important; align-items:center !important; gap:9px !important; cursor:pointer; }
+    .eu-logo-svg { flex:0 0 auto; border-radius:999px; }
     .message-row { display:flex !important; width:100%; position:relative; touch-action:pan-y; }
     .message-row.mine { justify-content:flex-end !important; }
     .message-row.theirs { justify-content:flex-start !important; }
-    .message-row .swipe-reply-hint { position:absolute; left:6px; top:50%; transform:translateY(-50%) scale(.8); opacity:0; font-size:15px; pointer-events:none; transition:opacity .14s ease, transform .14s ease; }
-    .message-row.swiping .swipe-reply-hint { opacity:.85; transform:translateY(-50%) scale(1); }
-    .message-row .bubble { position:relative; transition:transform .16s ease; padding-right:34px; }
-    .message-row.swiping .bubble { transition:none; }
-    .message-row.mine .bubble { margin-left:auto !important; margin-right:0 !important; }
-    .message-row.theirs .bubble { margin-left:0 !important; margin-right:auto !important; }
-    .eu-react-corner { position:absolute; top:6px; right:6px; width:24px; height:24px; border:0; border-radius:999px; background:rgba(255,255,255,.55); color:#2b2340; font-size:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; opacity:.72; }
+    .message-row .bubble { position:relative; padding-right:34px; }
+    .eu-react-corner { position:absolute; top:6px; right:6px; width:24px; height:24px; border:0; border-radius:999px; background:rgba(255,255,255,.55); color:#2b2340; font-size:13px; cursor:pointer; }
     .eu-quick-reactions { position:fixed; z-index:9998; display:flex; gap:4px; padding:6px 10px; border-radius:999px; background:rgba(34,38,44,.96); }
     .eu-quick-reactions button { width:34px; height:34px; border:0; border-radius:999px; background:transparent; color:#fff; font-size:20px; cursor:pointer; }
     .eu-wa-tray-backdrop { position:fixed; inset:0; z-index:9999; display:flex; align-items:flex-end; justify-content:center; background:rgba(12,10,24,.45); }
@@ -226,8 +157,7 @@ function ensureChatEnhancementStyles() {
     .eu-emoji-grid button { height:40px; border:0; border-radius:10px; background:transparent; color:inherit; font-size:24px; cursor:pointer; }
     .next-btn.armed { background:rgba(155,140,245,.26) !important; color:#e6dcff !important; }
     .leave-btn.armed { background:rgba(235,90,120,.22) !important; color:#ff9eb5 !important; }
-    .message-tools { display:none !important; }
-    .eu-chat-ended { margin:10px 14px; padding:12px 14px; border-radius:14px; text-align:center; font-size:14px; background:rgba(230,190,255,.13); }
+    .eu-chat-ended { margin:10px 14px; padding:12px 14px; border-radius:14px; text-align:center; font-size:14px; background:rgba(230,190,255,.16); }
     .eu-confirm-backdrop { position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center; padding:22px; background:rgba(12,10,24,.68); }
     .eu-confirm-card { width:min(100%,390px); padding:22px; border-radius:22px; background:var(--card-bg,#292438); color:var(--text,#fff); }
     .eu-report-reasons { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
@@ -247,18 +177,18 @@ function ensureModernAdminStyles() {
   const style = document.createElement('style');
   style.id = 'eu-modern-admin-css';
   style.textContent = `
-    .eu-adm-wrap { min-height:100dvh; background:radial-gradient(circle at top left,rgba(139,92,246,.22),transparent 45%),radial-gradient(circle at bottom right,rgba(16,185,129,.14),transparent 45%),#0b0d14; color:#eef2ff; padding:24px 16px 48px; font-family:system-ui,-apple-system,sans-serif; }
+    .eu-adm-wrap { min-height:100dvh; background:#0b0d14; color:#eef2ff; padding:24px 16px 48px; font-family:system-ui,-apple-system,sans-serif; }
     .eu-adm-shell { max-width:1160px; margin:0 auto; }
-    .eu-adm-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding:18px 22px; border-radius:20px; background:rgba(20,24,38,.78); border:1px solid rgba(148,163,184,.18); backdrop-filter:blur(14px); }
+    .eu-adm-top { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; padding:18px 22px; border-radius:20px; background:rgba(20,24,38,.9); border:1px solid rgba(148,163,184,.18); }
     .eu-adm-title { margin:0; font-size:20px; font-weight:700; }
     .eu-adm-sub { margin:3px 0 0; font-size:12.5px; color:#94a3b8; }
     .eu-adm-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin:18px 0; }
-    .eu-kpi { padding:18px; border-radius:18px; background:rgba(20,24,38,.75); border:1px solid rgba(148,163,184,.16); }
+    .eu-kpi { padding:18px; border-radius:18px; background:rgba(20,24,38,.85); border:1px solid rgba(148,163,184,.16); }
     .eu-kpi span { font-size:12px; color:#94a3b8; display:block; }
     .eu-kpi strong { font-size:28px; font-weight:800; margin-top:6px; display:block; color:#fff; }
-    .eu-panel { margin-top:16px; padding:20px; border-radius:20px; background:rgba(20,24,38,.78); border:1px solid rgba(148,163,184,.16); }
+    .eu-panel { margin-top:16px; padding:20px; border-radius:20px; background:rgba(20,24,38,.9); border:1px solid rgba(148,163,184,.16); }
     .eu-panel-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px; }
-    .eu-tabs { display:flex; gap:8px; }
+    .eu-tabs { display:flex; gap:8px; flex-wrap:wrap; }
     .eu-tab { padding:8px 14px; border-radius:11px; border:1px solid rgba(148,163,184,.2); background:transparent; color:#cbd5e1; font-weight:600; font-size:13px; cursor:pointer; }
     .eu-tab.active { background:linear-gradient(135deg,#7c3aed,#2563eb); color:#fff; border-color:transparent; }
     .eu-table-wrap { overflow-x:auto; }
@@ -275,7 +205,7 @@ function ensureModernAdminStyles() {
     .eu-btn.danger { background:rgba(244,63,94,.26); color:#fecdd3; }
     .eu-btn.primary { background:linear-gradient(135deg,#7c3aed,#2563eb); color:#fff; }
     .eu-input { padding:7px 10px; border-radius:9px; border:1px solid rgba(148,163,184,.25); background:rgba(15,23,42,.85); color:#fff; font-size:12.5px; }
-    .eu-login-card { max-width:400px; margin:72px auto; padding:28px; border-radius:22px; background:rgba(20,24,38,.88); border:1px solid rgba(148,163,184,.2); }
+    .eu-login-card { max-width:400px; margin:72px auto; padding:28px; border-radius:22px; background:rgba(20,24,38,.92); border:1px solid rgba(148,163,184,.2); }
     .eu-login-card form { display:flex; flex-direction:column; gap:12px; margin-top:16px; }
     .eu-login-card input { padding:12px 14px; border-radius:12px; border:1px solid rgba(148,163,184,.25); background:rgba(15,23,42,.9); color:#fff; }
   `;
@@ -301,22 +231,24 @@ function getLocalAbuseWarnings() {
   } catch { return { count: 0, banUntil: null }; }
 }
 
-async function apply24hSelfBanIfNeeded(warningCount) {
-  if (Number(warningCount) < MAX_ABUSE_WARNINGS || !user) return false;
-  const bannedUntilMs = Date.now() + BAN_DURATION_MS;
-  localStorage.setItem(ABUSE_WARN_KEY(user.id), JSON.stringify({ count: MAX_ABUSE_WARNINGS, banUntil: bannedUntilMs }));
-  try { await supabase.from('profiles').update({ is_banned: true, ban_type: 'temp', banned_until: new Date(bannedUntilMs).toISOString() }).eq('user_id', user.id); } catch (_) {}
-  return true;
-}
-
 async function recordAbuseAndMaybeBan() {
-  const current = getLocalAbuseWarnings();
-  const nextCount = current.count + 1;
-  const bannedNow = nextCount >= MAX_ABUSE_WARNINGS;
-  const banUntil = bannedNow ? Date.now() + BAN_DURATION_MS : null;
-  localStorage.setItem(ABUSE_WARN_KEY(user?.id), JSON.stringify({ count: nextCount, banUntil }));
-  if (bannedNow) await apply24hSelfBanIfNeeded(nextCount);
-  return { count: nextCount, bannedNow };
+  const local = getLocalAbuseWarnings();
+  const nextLocal = local.count + 1;
+  let serverCount = nextLocal;
+  let autoBanned = nextLocal >= MAX_ABUSE_WARNINGS;
+  let banUntil = autoBanned ? Date.now() + BAN_DURATION_MS : null;
+
+  try {
+    const { data, error } = await supabase.rpc('record_auto_abuse_warning', { p_user_id: user.id });
+    if (!error && data?.[0]) {
+      serverCount = Number(data[0].warning_count || nextLocal);
+      autoBanned = Boolean(data[0].auto_banned);
+      banUntil = data[0].banned_until ? new Date(data[0].banned_until).getTime() : banUntil;
+    }
+  } catch (_) {}
+
+  localStorage.setItem(ABUSE_WARN_KEY(user?.id), JSON.stringify({ count: serverCount, banUntil }));
+  return { count: serverCount, bannedNow: autoBanned };
 }
 
 async function syncPeakActiveMembers(count) {
@@ -353,10 +285,37 @@ function closeReactionTray() { activeReactionTray?.remove(); activeReactionTray 
 function resetLeaveConfirm() { leaveConfirmArmed = false; clearTimeout(leaveConfirmTimer); leaveConfirmTimer = null; const btn = $('#leaveBtn'); if (btn) { btn.textContent = 'Leave chat'; btn.classList.remove('armed'); } }
 function resetNextConfirm() { nextConfirmArmed = false; clearTimeout(nextConfirmTimer); nextConfirmTimer = null; const btn = $('#nextBtn'); if (btn) { btn.textContent = chatEnded ? '⟳ Find next stranger' : '⟳ Next stranger'; btn.classList.remove('armed'); } }
 
+function stopTimers() { clearInterval(matchTimer); clearInterval(heartbeatTimer); clearInterval(messagePollTimer); matchTimer = heartbeatTimer = messagePollTimer = null; }
+async function removeChatChannels() { const mc = messageChannel, cc = chatChannel; messageChannel = chatChannel = null; if (mc) await supabase?.removeChannel(mc).catch(() => {}); if (cc) await supabase?.removeChannel(cc).catch(() => {}); }
+function resetMessageTracking() { closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); lastMessageAt = null; renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); }
+function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
+
+// Event delegation: Next / Leave / EU Logo / Theme সবসময় কাজ করবে
+app.addEventListener('click', (e) => {
+  if (e.target.closest('#brandHome')) {
+    e.preventDefault();
+    if (currentView === 'chat') leaveChat(false);
+    else homeView();
+    return;
+  }
+  if (e.target.closest('#themeBtn')) {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('eu-theme', next);
+    document.documentElement.dataset.theme = next;
+    return;
+  }
+  const infoLink = e.target.closest('[data-info]');
+  if (infoLink) { e.preventDefault(); showInfo(infoLink.dataset.info); return; }
+  if (e.target.closest('#nextBtn')) { confirmNext(e); return; }
+  if (e.target.closest('#leaveBtn')) { confirmLeave(e); return; }
+});
+
 document.addEventListener('click', (e) => {
   if (activeReactionBar && !e.target.closest('.eu-quick-reactions, .eu-react-corner')) closeReactionBar();
   const picker = $('#emojiPicker');
   if (picker && !picker.hidden && !e.target.closest('#emojiPicker, #emojiBtn')) { picker.hidden = true; delete picker.dataset.reactMessageId; }
+  if (leaveConfirmArmed && !e.target.closest('#leaveBtn')) resetLeaveConfirm();
+  if (nextConfirmArmed && !e.target.closest('#nextBtn')) resetNextConfirm();
 });
 
 document.addEventListener('keydown', (e) => {
@@ -367,11 +326,6 @@ document.addEventListener('keydown', (e) => {
     if (picker) { picker.hidden = true; delete picker.dataset.reactMessageId; }
   }
 });
-
-function stopTimers() { clearInterval(matchTimer); clearInterval(heartbeatTimer); clearInterval(messagePollTimer); matchTimer = heartbeatTimer = messagePollTimer = null; }
-async function removeChatChannels() { const mc = messageChannel, cc = chatChannel; messageChannel = chatChannel = null; if (mc) await supabase.removeChannel(mc).catch(() => {}); if (cc) await supabase.removeChannel(cc).catch(() => {}); }
-function resetMessageTracking() { closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); lastMessageAt = lastMessageId = null; renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); }
-function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
 
 function shell(content) {
   ensureChatEnhancementStyles();
@@ -391,9 +345,6 @@ function shell(content) {
     </main>
   `;
   document.documentElement.dataset.theme = localStorage.getItem('eu-theme') || 'light';
-  $('#brandHome')?.addEventListener('click', (e) => { e.preventDefault(); currentView === 'chat' ? leaveChat(false) : homeView(); });
-  $('#themeBtn')?.addEventListener('click', () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('eu-theme', next); document.documentElement.dataset.theme = next; });
-  document.querySelectorAll('[data-info]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showInfo(a.dataset.info); }));
 }
 
 function homeView() {
@@ -401,7 +352,10 @@ function homeView() {
   stopTimers(); removeChatChannels().catch(() => {}); resetMessageTracking();
   currentView = 'home'; chatId = null; replyTarget = null;
   shell(`<section class="hero-card"><div class="hero-art"><span>💬</span><i>✨</i><b>💗</b></div><p class="eyebrow">A LITTLE CHAT, A NEW CONNECTION</p><h1>Someone new is just a hello away.</h1><p class="subhead">Meet a random stranger. Share a smile. Keep it kind.</p><div class="feature-pills"><span>💜 Anonymous</span><span>🌸 Text only</span><span>🫧 Temporary chats</span></div><button class="start-btn" id="startBtn">Start chatting <span>→</span></button><p class="privacy-note">Never share passwords, phone numbers, addresses or personal contact details.</p></section>`);
-  $('#startBtn').addEventListener('click', rulesView);
+  $('#startBtn').addEventListener('click', () => {
+    if (hasAcceptedRules()) startMatching(true);
+    else rulesView();
+  });
 }
 
 function rulesView() {
@@ -409,7 +363,7 @@ function rulesView() {
   shell(`<section class="rules-wrap"><button class="back-btn" id="backHome">← <span>Before you start</span></button><div class="rules-card"><div class="rule-row"><strong>BE KIND</strong><span>No harassment, threats, bullying or hate.</span></div><div class="rule-row"><strong>STAY PRIVATE</strong><span>No phone numbers, usernames, links or social accounts.</span></div><div class="rule-row"><strong>TEXT ONLY</strong><span>No photos, videos, files or voice messages.</span></div><div class="rule-row"><strong>NO SPAM</strong><span>No ads, scams, selling or automated messages.</span></div><div class="rule-row"><strong>REPORT</strong><span>Report rule breakers to help keep the community safe.</span></div></div><p class="muted rules-note">Chats are temporary. Safety reports may be retained for moderation.</p><label class="agree"><input type="checkbox" id="agreeBox"><span>I agreed to the community rules.</span></label><button class="start-btn full" id="confirmStart" disabled>Agree & find a stranger</button><p class="error-text" id="rulesError"></p></section>`);
   $('#backHome').addEventListener('click', homeView);
   $('#agreeBox').addEventListener('change', (e) => { $('#confirmStart').disabled = !e.target.checked; });
-  $('#confirmStart').addEventListener('click', startMatching);
+  $('#confirmStart').addEventListener('click', () => { markRulesAccepted(); startMatching(false); });
 }
 
 async function connect() {
@@ -425,7 +379,6 @@ async function connect() {
   const { data: profile, error: profileError } = await supabase.from('profiles').select('is_banned,is_blocked,is_permanent_banned,banned_until').eq('user_id', user.id).maybeSingle();
   if (profileError) throw profileError;
 
-  // সার্ভার থেকে আনব্যান হলে লোকাল ব্যান ক্লিয়ার করুন
   if (!profile?.is_banned && !profile?.is_permanent_banned && !profile?.is_blocked) {
     localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   }
@@ -443,9 +396,25 @@ async function connect() {
   await joinSitePresence();
 }
 
-async function startMatching() {
-  const btn = $('#confirmStart'); btn.disabled = true; btn.textContent = 'Connecting…';
-  try { await connect(); await matchNext(); } catch (e) { if ($('#rulesError')) $('#rulesError').textContent = e.message || 'Could not connect.'; btn.disabled = false; btn.textContent = 'Agree & find a stranger'; }
+async function startMatching(fromHomeDirect = false) {
+  if (fromHomeDirect) {
+    currentView = 'matching';
+    shell(`<section class="matching-card"><div class="spinner"></div><h2>Connecting…</h2><p class="muted" id="matchStatus">Starting your session…</p></section>`);
+  }
+  const btn = $('#confirmStart');
+  if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+  try {
+    await connect();
+    await matchNext();
+  } catch (e) {
+    if (fromHomeDirect) {
+      shell(`<section class="matching-card"><h2>Could not connect</h2><p class="error-text">${esc(e.message || 'Connection failed.')}</p><button class="secondary-btn" id="retryHome">Back to Home</button></section>`);
+      $('#retryHome')?.addEventListener('click', homeView);
+    } else if ($('#rulesError')) {
+      $('#rulesError').textContent = e.message || 'Could not connect.';
+      if (btn) { btn.disabled = false; btn.textContent = 'Agree & find a stranger'; }
+    }
+  }
 }
 
 async function matchNext() {
@@ -469,7 +438,7 @@ async function matchNext() {
   };
   await check();
   if (currentView === 'matching') {
-    matchTimer = setInterval(check, 2500);
+    matchTimer = setInterval(check, 2200);
     heartbeatTimer = setInterval(async () => { await supabase.rpc('eu_heartbeat').catch(() => {}); await presenceChannel?.track({ user_id: user.id, view: currentView, at: Date.now() }).catch(() => {}); }, 15000);
   }
 }
@@ -478,8 +447,6 @@ async function openChat() {
   currentView = 'chat'; chatEnded = false; leavingBusy = false; matchingBusy = false; replyTarget = null; resetMessageTracking();
   const activeRoomId = chatId;
   shell(`<section class="chat-shell"><div class="chat-head"><div class="stranger-avatar">👤</div><div class="chat-person"><strong>EU Stranger</strong><div class="status"><i class="live-dot"></i><span id="connectionStatus">${activeMemberCount} active members</span></div></div><button class="more-btn" id="chatMenuBtn" aria-label="Chat options">•••</button></div><div class="chat-intro">You are connected! Say hello 💜</div><div class="messages" id="messages"><div class="empty-chat">Your conversation starts here ✨</div></div><div class="typing-line" id="typingLine"></div><div class="eu-chat-ended" id="chatEndedNotice" hidden>Stranger left the conversation.</div><div class="reply-preview" id="replyPreview" hidden></div><div class="chat-notice" id="chatNotice" role="status"></div><form class="composer" id="composer"><button type="button" class="emoji-open" id="emojiBtn" aria-label="Choose emoji">☺</button><input id="messageInput" maxlength="1000" autocomplete="off" placeholder="Write a message…" aria-label="Message"><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message">➤</button></form><div class="composer-bottom"><button id="nextBtn" type="button" class="next-btn">⟳ Next stranger</button><button id="leaveBtn" type="button" class="leave-btn">Leave chat</button></div><div class="emoji-picker eu-emoji-picker" id="emojiPicker" hidden></div></section>`);
-  $('#nextBtn').addEventListener('click', confirmNext);
-  $('#leaveBtn').addEventListener('click', confirmLeave);
   $('#chatMenuBtn').addEventListener('click', showChatMenu);
   $('#composer').addEventListener('submit', sendMessage);
   $('#emojiBtn').addEventListener('click', toggleEmojiPicker);
@@ -494,22 +461,23 @@ async function openChat() {
   await joinSitePresence();
   await loadMessages(true);
   await subscribeChat();
-  messagePollTimer = setInterval(() => loadMessages(false), 3500);
+  messagePollTimer = setInterval(async () => {
+    if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
+    await loadMessages(false);
+    const { data: activeMembers } = await supabase.from('chat_members').select('user_id,active').eq('chat_id', activeRoomId).eq('active', true);
+    if (!(activeMembers || []).some((m) => m.user_id === user.id)) { strangerLeft(); return; }
+    if ((activeMembers || []).length < 2) { strangerLeft(); }
+  }, 2500);
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
     await supabase.rpc('eu_heartbeat').catch(() => {});
-    const { data: checkMine } = await supabase.from('chat_members').select('active').eq('chat_id', activeRoomId).eq('user_id', user.id).maybeSingle();
-    if (!checkMine?.active) strangerLeft();
   }, 15000);
 }
 
 async function scanStrangerMessageForAbuse(m) {
   if (!m || m.sender_id === user.id || scannedAbuseMessageIds.has(m.id) || !isAbusive(m.body)) return;
   scannedAbuseMessageIds.add(m.id);
-  try {
-    await supabase.rpc('report_chat_user', { p_chat_id: chatId, p_reason: `Auto-detected abusive/vulgar message (${m.id})` });
-    await supabase.from('profiles').update({ is_banned: true, ban_type: 'temp', banned_until: new Date(Date.now() + BAN_DURATION_MS).toISOString() }).eq('user_id', m.sender_id);
-  } catch (_) {}
+  try { await supabase.rpc('record_auto_abuse_warning', { p_user_id: m.sender_id }); } catch (_) {}
 }
 
 async function loadMessages(initial = false) {
@@ -522,15 +490,6 @@ async function loadMessages(initial = false) {
   for (const m of data || []) { if (m.chat_id === activeRoomId && !renderedMessageIds.has(m.id)) { await scanStrangerMessageForAbuse(m); await renderMessage(m); } }
   if (initial) scrollMessages();
   if (document.visibilityState === 'visible') await markIncomingSeen();
-}
-
-function attachSwipeToReply(row, bubble, message) {
-  let startX = 0, startY = 0, currentDx = 0, tracking = false;
-  const reset = () => { tracking = false; currentDx = 0; row.classList.remove('swiping'); bubble.style.transform = ''; };
-  row.addEventListener('touchstart', (e) => { if (e.touches.length === 1 && !e.target.closest('.eu-react-corner, .reaction')) { startX = e.touches[0].clientX; startY = e.touches[0].clientY; currentDx = 0; tracking = true; } }, { passive: true });
-  row.addEventListener('touchmove', (e) => { if (!tracking || e.touches.length !== 1) return; const dx = e.touches[0].clientX - startX, dy = e.touches[0].clientY - startY; if (Math.abs(dy) > Math.abs(dx) && currentDx === 0) { tracking = false; return; } if (dx > 0) { currentDx = Math.min(dx, 86); row.classList.add('swiping'); bubble.style.transform = `translateX(${currentDx}px)`; } }, { passive: true });
-  row.addEventListener('touchend', () => { if (!tracking) return; const ok = currentDx >= 58; reset(); if (ok) setReply(message); });
-  row.addEventListener('touchcancel', reset);
 }
 
 async function renderMessage(m) {
@@ -547,12 +506,9 @@ async function renderMessage(m) {
     const { data: reactions } = await supabase.from('message_reactions').select('user_id,emoji').eq('message_id', m.id);
     const el = document.createElement('article');
     el.className = `message-row ${mine ? 'mine' : 'theirs'}`; el.dataset.messageId = m.id;
-    el.innerHTML = `<span class="swipe-reply-hint" aria-hidden="true">↩</span><div class="bubble ${mine ? 'mine' : 'theirs'}"><button type="button" class="eu-react-corner" data-react="${m.id}" aria-label="React">☺</button>${reply}<div class="bubble-body">${esc(m.body)}</div><div class="bubble-meta"><time>${time(m.created_at)}</time>${mine ? `<span class="receipt" data-receipt="${m.id}">${receipt(m)}</span>` : ''}</div>${renderReactions(reactions || [], m.id)}</div>`;
+    el.innerHTML = `<div class="bubble ${mine ? 'mine' : 'theirs'}"><button type="button" class="eu-react-corner" data-react="${m.id}" aria-label="React">☺</button>${reply}<div class="bubble-body">${esc(m.body)}</div><div class="bubble-meta"><time>${time(m.created_at)}</time>${mine ? `<span class="receipt" data-receipt="${m.id}">${receipt(m)}</span>` : ''}</div>${renderReactions(reactions || [], m.id)}</div>`;
     box.append(el); renderedMessageIds.add(m.id); lastMessageAt = m.created_at;
-    const bubble = el.querySelector('.bubble');
-    attachSwipeToReply(el, bubble, m);
     el.querySelector('[data-react]')?.addEventListener('click', (e) => { e.stopPropagation(); showReactions(m.id, e.currentTarget); });
-    bubble?.addEventListener('dblclick', async () => { try { await navigator.clipboard.writeText(m.body); setNotice('Message copied', 'success'); } catch { setNotice('Copy not available.'); } });
     el.querySelectorAll('[data-reaction]').forEach((b) => b.addEventListener('click', () => toggleReaction(m.id, b.dataset.reaction)));
     if (!mine) await supabase.rpc('mark_chat_message_delivered', { p_message_id: m.id }).catch(() => {});
     scrollMessages();
@@ -575,6 +531,7 @@ async function subscribeChat() {
     .subscribe();
   chatChannel = supabase.channel(`eu-chat-${id}`)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chats', filter: `id=eq.${id}` }, (p) => { if (chatId === id && p.new.status === 'ended') strangerLeft(); })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_members', filter: `chat_id=eq.${id}` }, (p) => { if (chatId === id && p.new?.active === false && p.new?.user_id !== user.id) strangerLeft(); })
     .on('broadcast', { event: 'typing' }, (p) => { if (chatId !== id) return; const line = $('#typingLine'); if (line && p.payload?.user_id !== user.id) { line.textContent = 'Stranger is typing…'; clearTimeout(typingTimeout); typingTimeout = setTimeout(() => { if ($('#typingLine')) $('#typingLine').textContent = ''; }, 1800); } })
     .subscribe();
 }
@@ -615,7 +572,6 @@ function showReactions(id, anchorEl) {
 }
 
 async function toggleReaction(id, emoji) { const { error } = await supabase.rpc('toggle_message_reaction', { p_message_id: id, p_emoji: emoji }); if (error) setNotice(error.message); else { setNotice('', 'success'); await refreshReactions(id); } }
-function setReply(m) { replyTarget = m; const p = $('#replyPreview'); p.hidden = false; p.innerHTML = `<span>Replying to ${m.sender_id === user.id ? 'yourself' : 'Stranger'}: ${esc(m.body.slice(0, 90))}</span><button id="cancelReply" type="button">×</button>`; $('#cancelReply').addEventListener('click', clearReply); $('#messageInput').focus(); }
 function clearReply() { replyTarget = null; const p = $('#replyPreview'); if (p) p.hidden = true; }
 function toggleEmojiPicker() { const p = $('#emojiPicker'); if (!p) return; delete p.dataset.reactMessageId; const nextHidden = !p.hidden; p.hidden = nextHidden; if (!nextHidden) { p.innerHTML = buildEmojiPickerHtml(Number(p.dataset.tabIndex || 0)); bindEmojiPickerEvents(); } }
 async function insertEmoji(e) { saveRecentEmoji(e); const p = $('#emojiPicker'); const mid = p?.dataset.reactMessageId; if (mid) { delete p.dataset.reactMessageId; p.hidden = true; await toggleReaction(mid, e); return; } const i = $('#messageInput'); i.value += e; i.focus(); }
@@ -636,7 +592,7 @@ async function sendMessage(e) {
   if (containsPhoneNumber(body)) { setNotice('Phone number share is not allowed.'); sendingBusy = false; input.disabled = chatEnded; $('#sendBtn').disabled = chatEnded; input?.focus(); return; }
   if (isAbusive(body)) {
     const res = await recordAbuseAndMaybeBan();
-    setNotice(res.bannedNow ? '5 warnings reached. Banned for 24 hours.' : `Abusive word blocked. Warning ${res.count} of ${MAX_ABUSE_WARNINGS}.`);
+    setNotice(res.bannedNow ? '5 warnings reached. Auto-banned for 24 hours.' : `Abusive word blocked. Warning ${res.count} of ${MAX_ABUSE_WARNINGS}.`);
     if (res.bannedNow) { chatEnded = true; setTimeout(() => homeView(), 1400); }
     sendingBusy = false; input.disabled = chatEnded; $('#sendBtn').disabled = chatEnded; input?.focus(); return;
   }
@@ -666,10 +622,11 @@ function confirmNext(e) {
   if (!nextConfirmArmed) {
     resetLeaveConfirm();
     nextConfirmArmed = true; btn.textContent = 'Sure, next?'; btn.classList.add('armed');
-    clearTimeout(nextConfirmTimer); nextConfirmTimer = setTimeout(resetNextConfirm, 4000);
+    clearTimeout(nextConfirmTimer); nextConfirmTimer = setTimeout(resetNextConfirm, 4500);
     return;
   }
-  resetNextConfirm(); leaveChat(true);
+  resetNextConfirm();
+  leaveChat(true);
 }
 
 function confirmLeave(e) {
@@ -679,10 +636,11 @@ function confirmLeave(e) {
   if (!leaveConfirmArmed) {
     resetNextConfirm();
     leaveConfirmArmed = true; btn.textContent = 'Sure?'; btn.classList.add('armed');
-    clearTimeout(leaveConfirmTimer); leaveConfirmTimer = setTimeout(resetLeaveConfirm, 4000);
+    clearTimeout(leaveConfirmTimer); leaveConfirmTimer = setTimeout(resetLeaveConfirm, 4500);
     return;
   }
-  resetLeaveConfirm(); leaveChat(false);
+  resetLeaveConfirm();
+  leaveChat(false);
 }
 
 async function leaveChat(continueMatching = false) {
@@ -691,7 +649,12 @@ async function leaveChat(continueMatching = false) {
   const oldId = chatId;
   stopTimers();
   try {
-    if (oldId && supabase) await supabase.rpc('leave_chat', { p_chat_id: oldId }).catch(() => {});
+    if (oldId && supabase) {
+      await Promise.race([
+        supabase.rpc('leave_chat', { p_chat_id: oldId }).catch(() => {}),
+        new Promise((r) => setTimeout(r, 1500))
+      ]);
+    }
     await removeChatChannels();
     resetMessageTracking();
     chatId = null; chatEnded = false; replyTarget = null;
@@ -728,9 +691,11 @@ function showChatMenu() {
 }
 
 function strangerLeft(message = 'Stranger left the conversation.') {
-  if (currentView !== 'chat' || chatEnded) return; chatEnded = true; stopTimers(); removeChatChannels().catch(() => {});
+  if (currentView !== 'chat' || chatEnded) return;
+  chatEnded = true; leavingBusy = false;
+  stopTimers(); removeChatChannels().catch(() => {});
   if ($('#connectionStatus')) $('#connectionStatus').textContent = 'Stranger left';
-  if ($('#chatEndedNotice')) { $('#chatEndedNotice').textContent = `${message} Tap Next to meet someone new.`; $('#chatEndedNotice').hidden = false; }
+  if ($('#chatEndedNotice')) { $('#chatEndedNotice').textContent = `${message} Tap Find next stranger to meet someone new.`; $('#chatEndedNotice').hidden = false; }
   if ($('#messageInput')) $('#messageInput').disabled = true;
   if ($('#sendBtn')) $('#sendBtn').disabled = true;
   resetNextConfirm();
@@ -760,13 +725,13 @@ async function renderAdminDashboard(activeTab = 'reports') {
 
   const [statsRes, reportsRes, profilesRes] = await Promise.all([
     client.from('daily_member_stats').select('stat_date,peak_active_members').in('stat_date', [dToday, dYesterday, dDayBefore]),
-    client.rpc('admin_list_reports', { p_limit: 100 }),
-    client.rpc('admin_list_profiles', { p_limit: 100 })
+    client.rpc('admin_list_reports', { p_limit: 100, p_include_resolved: adminIncludeResolved }),
+    client.rpc('admin_list_profiles', { p_limit: 100, p_include_inactive: adminIncludeInactive })
   ]);
 
   const statsRows = statsRes.data || [];
-  const reports = reportsRes.error ? (await client.from('reports').select('*').order('created_at', { ascending: false }).limit(100)).data || [] : (reportsRes.data || []);
-  const profiles = profilesRes.error ? (await client.from('profiles').select('*').order('report_count', { ascending: false }).limit(100)).data || [] : (profilesRes.data || []);
+  const reports = reportsRes.data || [];
+  const profiles = profilesRes.data || [];
 
   const statMap = Object.fromEntries(statsRows.map((r) => [r.stat_date, Number(r.peak_active_members || 0)]));
   const todayCount = Math.max(peakActiveMembersToday, statMap[dToday] || 0);
@@ -774,13 +739,13 @@ async function renderAdminDashboard(activeTab = 'reports') {
   const dayBeforeCount = statMap[dDayBefore] || 0;
   const pendingReports = reports.filter((r) => (r.status || 'pending') === 'pending').length;
 
-  app.innerHTML = `<div class="eu-adm-wrap"><div class="eu-adm-shell"><header class="eu-adm-top"><div><h1 class="eu-adm-title">EU Stranger · Moderation Studio</h1><p class="eu-adm-sub">Asia/Dhaka stats · Manual & auto report review · Minute-based timed & permanent bans</p></div><div class="eu-actions"><button class="eu-btn" id="admRefresh">Refresh</button><button class="eu-btn danger" id="admLogout">Sign out</button></div></header><section class="eu-adm-grid"><div class="eu-kpi"><span>Active Today (${esc(dToday)})</span><strong>${todayCount}</strong></div><div class="eu-kpi"><span>Active Yesterday (${esc(dYesterday)})</span><strong>${yesterdayCount}</strong></div><div class="eu-kpi"><span>Day Before (${esc(dDayBefore)})</span><strong>${dayBeforeCount}</strong></div><div class="eu-kpi"><span>Pending Reports</span><strong>${pendingReports}</strong></div></section><section class="eu-panel"><div class="eu-panel-head"><div class="eu-tabs"><button class="eu-tab ${activeTab === 'reports' ? 'active' : ''}" data-tab="reports">Reports (${reports.length})</button><button class="eu-tab ${activeTab === 'users' ? 'active' : ''}" data-tab="users">Users (${profiles.length})</button></div><span id="admStatusMsg" style="font-size:12.5px;color:#6ee7b7;"></span></div><div id="admTabBody"></div></section></div></div>`;
+  app.innerHTML = `<div class="eu-adm-wrap"><div class="eu-adm-shell"><header class="eu-adm-top"><div><h1 class="eu-adm-title">EU Stranger · Moderation Studio</h1><p class="eu-adm-sub">Manual reports only · Active users only · Minute bans & debug controls</p></div><div class="eu-actions"><button class="eu-btn" id="admRefresh">Refresh</button><button class="eu-btn danger" id="admLogout">Sign out</button></div></header><section class="eu-adm-grid"><div class="eu-kpi"><span>Active Today (${esc(dToday)})</span><strong>${todayCount}</strong></div><div class="eu-kpi"><span>Active Yesterday (${esc(dYesterday)})</span><strong>${yesterdayCount}</strong></div><div class="eu-kpi"><span>Day Before (${esc(dDayBefore)})</span><strong>${dayBeforeCount}</strong></div><div class="eu-kpi"><span>Manual Pending Reports</span><strong>${pendingReports}</strong></div></section><section class="eu-panel"><div class="eu-panel-head"><div class="eu-tabs"><button class="eu-tab ${activeTab === 'reports' ? 'active' : ''}" data-tab="reports">Manual Reports (${reports.length})</button><button class="eu-tab ${activeTab === 'users' ? 'active' : ''}" data-tab="users">Active Users (${profiles.length})</button></div><div class="eu-actions"><button class="eu-btn" id="toggleDebugFilter">${activeTab === 'reports' ? (adminIncludeResolved ? 'Hide Solved' : 'Debug: Show Solved') : (adminIncludeInactive ? 'Active Only' : 'Debug: Show All')}</button><span id="admStatusMsg" style="font-size:12.5px;color:#6ee7b7;"></span></div></div><div id="admTabBody"></div></section></div></div>`;
 
   const body = $('#admTabBody');
   const setAdmMsg = (msg, bad = false) => { const el = $('#admStatusMsg'); if (el) { el.style.color = bad ? '#fda4af' : '#6ee7b7'; el.textContent = msg; } };
 
   if (activeTab === 'reports') {
-    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Type</th><th>Reason</th><th>Status</th><th>Note</th><th>Review</th></tr></thead><tbody>${reports.map((r) => `<tr><td><code>${esc(String(r.reported_user_id || '').slice(0, 10))}</code></td><td><span class="eu-badge ${r.source === 'manual_menu' ? 'b-ok' : 'b-warn'}">${esc(r.source || 'manual_menu')}</span></td><td>${esc(r.reason || '')}</td><td><span class="eu-badge ${(r.status || 'pending') === 'pending' ? 'b-warn' : 'b-ok'}">${esc(r.status || 'pending')}</span></td><td><input class="eu-input" data-rnote="${esc(r.id)}" value="${esc(r.admin_note || '')}" placeholder="Review note..."></td><td class="eu-actions"><button class="eu-btn ok" data-rev="${esc(r.id)}" data-st="reviewed">Reviewed</button><button class="eu-btn primary" data-rev="${esc(r.id)}" data-st="action_taken">Action Taken</button></td></tr>`).join('') || '<tr><td colspan="6">No reports found.</td></tr>'}</tbody></table></div>`;
+    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Reason</th><th>Status</th><th>Note</th><th>Review</th></tr></thead><tbody>${reports.map((r) => `<tr><td><code>${esc(String(r.reported_user_id || '').slice(0, 10))}</code></td><td>${esc(r.reason || '')}</td><td><span class="eu-badge ${(r.status || 'pending') === 'pending' ? 'b-warn' : 'b-ok'}">${esc(r.status || 'pending')}</span></td><td><input class="eu-input" data-rnote="${esc(r.id)}" value="${esc(r.admin_note || '')}" placeholder="Review note..."></td><td class="eu-actions"><button class="eu-btn ok" data-rev="${esc(r.id)}" data-st="reviewed">Reviewed</button><button class="eu-btn primary" data-rev="${esc(r.id)}" data-st="action_taken">Action Taken</button></td></tr>`).join('') || '<tr><td colspan="5">No manual reports found.</td></tr>'}</tbody></table></div>`;
     body.querySelectorAll('[data-rev]').forEach((btn) => btn.addEventListener('click', async () => {
       const id = btn.dataset.rev, status = btn.dataset.st, note = body.querySelector(`[data-rnote="${id}"]`)?.value.trim() || '';
       const { error } = await client.rpc('admin_review_report', { p_report_id: id, p_status: status, p_note: note });
@@ -789,21 +754,26 @@ async function renderAdminDashboard(activeTab = 'reports') {
       renderAdminDashboard('reports');
     }));
   } else {
-    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Reports</th><th>State</th><th>Minute Ban & Actions</th></tr></thead><tbody>${profiles.map((p) => {
+    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Warns (5=Ban)</th><th>State</th><th>Minute Ban & Debug</th></tr></thead><tbody>${profiles.map((p) => {
       const badgeClass = p.is_permanent_banned ? 'b-bad' : (p.is_banned || p.is_blocked ? 'b-warn' : 'b-ok');
       const stateText = p.is_permanent_banned ? 'PERMANENT BAN' : (p.is_banned ? `TEMP (${formatBanRemaining(p.banned_until)})` : (p.is_blocked ? 'BLOCKED' : 'ACTIVE'));
-      return `<tr><td><code>${esc(String(p.user_id || '').slice(0, 10))}</code></td><td>${Number(p.report_count || 0)}</td><td><span class="eu-badge ${badgeClass}">${esc(stateText)}</span></td><td class="eu-actions"><input type="number" min="1" max="525600" value="60" class="eu-input" style="width:82px;" data-minutes="${esc(p.user_id)}" title="Minutes"><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="temp_minutes">Ban (Min)</button><button class="eu-btn danger" data-uid="${esc(p.user_id)}" data-act="permanent">Perm Ban</button><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="block">Block</button><button class="eu-btn ok" data-uid="${esc(p.user_id)}" data-act="unban">Unban</button></td></tr>`;
-    }).join('') || '<tr><td colspan="4">No users found.</td></tr>'}</tbody></table></div>`;
+      return `<tr><td><code>${esc(String(p.user_id || '').slice(0, 10))}</code></td><td>${Number(p.warning_count || 0)}/5</td><td><span class="eu-badge ${badgeClass}">${esc(stateText)}</span></td><td class="eu-actions"><input type="number" min="1" max="525600" value="60" class="eu-input" style="width:82px;" data-minutes="${esc(p.user_id)}" title="Minutes"><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="temp_minutes">Ban (Min)</button><button class="eu-btn danger" data-uid="${esc(p.user_id)}" data-act="permanent">Perm Ban</button><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="block">Block</button><button class="eu-btn ok" data-uid="${esc(p.user_id)}" data-act="unban">Unban / Debug Reset</button></td></tr>`;
+    }).join('') || '<tr><td colspan="4">No active users found.</td></tr>'}</tbody></table></div>`;
     body.querySelectorAll('[data-uid][data-act]').forEach((btn) => btn.addEventListener('click', async () => {
       const uid = btn.dataset.uid, act = btn.dataset.act;
       const mins = Math.max(1, Number(body.querySelector(`[data-minutes="${uid}"]`)?.value || 60));
       const { error } = await client.rpc('admin_set_user_ban', { p_user_id: uid, p_action: act, p_minutes: mins });
       if (error) return setAdmMsg(error.message, true);
-      setAdmMsg(act === 'unban' ? 'User unbanned.' : `Action applied (${act}).`);
+      setAdmMsg(act === 'unban' ? 'User unbanned & warnings reset.' : `Action applied (${act}).`);
       renderAdminDashboard('users');
     }));
   }
 
+  $('#toggleDebugFilter')?.addEventListener('click', () => {
+    if (activeTab === 'reports') adminIncludeResolved = !adminIncludeResolved;
+    else adminIncludeInactive = !adminIncludeInactive;
+    renderAdminDashboard(activeTab);
+  });
   document.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => renderAdminDashboard(btn.dataset.tab)));
   $('#admRefresh')?.addEventListener('click', () => renderAdminDashboard(activeTab));
   $('#admLogout')?.addEventListener('click', async () => { await client.auth.signOut(); window.location.hash = ''; location.reload(); });
