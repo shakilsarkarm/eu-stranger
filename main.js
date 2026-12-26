@@ -28,6 +28,7 @@ const ABUSE_PATTERNS = [
   /\b(fuck|f\*ck|fck|shit|bitch|asshole|bastard|dick|cock|pussy|whore|slut|idiot|moron|retard|nigger|faggot)\b/i,
   /\b(madarchod|bhenchod|chutiya|bc|mc|sala|harami|kuttar|randi|khanki)\b/i
 ];
+const PHONE_NUMBER_PATTERN = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,4}[\s.-]?\d{3,5}/;
 
 const RECENT_EMOJI_KEY = 'eu-recent-emojis';
 const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
@@ -574,6 +575,14 @@ function isAbusiveText(text) {
   const s = String(text || '').trim();
   if (!s) return false;
   return ABUSE_PATTERNS.some(rx => rx.test(s));
+}
+
+function containsPhoneNumber(text) {
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return false;
+  const digitsOnly = cleaned.replace(/\D/g, '');
+  if (digitsOnly.length < 7) return false;
+  return PHONE_NUMBER_PATTERN.test(cleaned);
 }
 
 function formatBanRemaining(bannedUntilIso) {
@@ -1791,6 +1800,15 @@ async function sendMessage(e) {
   sendingBusy=true;
   input.disabled=true;
   $('#sendBtn').disabled=true;
+
+  if (containsPhoneNumber(body)) {
+    setNotice('Phone number share is not allowed (does not count toward ban).');
+    sendingBusy=false;
+    input.disabled=chatEnded;
+    $('#sendBtn').disabled=chatEnded;
+    if(!chatEnded) input.focus();
+    return;
+  }
 
   try {
     const {data,error}=await supabase.rpc('send_chat_message',{
