@@ -28,45 +28,70 @@ const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const normalizeForCheck = (text) =>
-  text
+  String(text || "")
     .toLowerCase()
     .normalize("NFKC")
+    .replace(/['’]/g, "")
     .replace(/[_]+/g, " ");
 
 const BN_ABUSE_WORDS = [
-  "bal", "b*l", "baal", "baler", "balchal", "banchod", "b*nchod", "ban*chod",
-  "madarchod", "m*darchod", "khanki", "khankir", "khankir-pola", "choda", "chudi",
-  "chud", "cdi", "chudir", "chudir-bhai", "chodna", "chodachudi", "chodmarani",
-  "haramjada", "haramkhor", "haramir", "shala", "shalar", "kuttar-baccha",
-  "shuorer-baccha", "bokachoda", "gadhachoda", "fokinni", "luchcha", "bolod",
-  "abal", "beshya", "magi", "magi-r-pola", "bara", "lund", "hoga", "pacha",
-  "bal-fal", "chud-kha", "chup-kor-harami"
+  "bal", "baal", "baler", "balchal", "bal fal",
+  "banchod", "b*nchod", "ban*chod",
+  "madarchod", "m*darchod",
+  "khanki", "khankir", "khankir pola", "khankir-pola",
+  "choda", "chudi", "chud", "chudir", "chudir bhai", "chudir-bhai",
+  "chodna", "chodachudi", "chodmarani", "chud kha", "chud-kha",
+  "haramjada", "haramkhor", "haramir", "chup kor harami", "chup-kor-harami",
+  "shala", "shalar",
+  "kuttar baccha", "kuttar-baccha",
+  "shuorer baccha", "shuorer-baccha",
+  "bokachoda", "gadhachoda", "fokinni", "luchcha", "bolod", "abal",
+  "beshya", "magi", "magir pola", "magi-r-pola",
+  "bara", "lund", "hoga", "pacha"
 ];
 
 const EN_ABUSE_WORDS = [
-  "fuck", "f*ck", "f**k", "fck", "fuk", "fukc", "phuck", "fuq", "fk", "fking",
-  "fkn", "fucking", "fucked", "fucker", "fuckers", "motherfucker", "mf", "mofo",
-  "mfer", "shit", "sh*t", "sht", "sh1t", "bullshit", "bitch", "b*tch", "btch",
-  "biatch", "bich", "bitches", "asshole", "a**hole", "ashole", "arse", "bastard",
-  "b*stard", "bastards", "bastardly", "dick", "d*ck", "dik", "cock", "c*ck",
-  "pussy", "p*ssy", "pusy", "whore", "wh*re", "slut", "sl*t", "cunt", "c*nt",
-  "prick", "twat", "wanker", "tosser", "douchebag", "douche", "dumbass",
-  "jackass", "asswipe", "shithead", "sh*thead", "dipshit", "fuckwit", "dumbfuck",
-  "fuckface", "shitface", "cocksucker", "faggot", "f*ggot", "fag", "nigger",
-  "n*gger", "idiot", "moron", "retard"
+  "fuck", "f*ck", "f**k", "fck", "fuk", "fukc", "phuck", "fuq", "fk",
+  "fking", "fkn", "fucking", "fucked", "fucker", "fuckers",
+  "motherfucker", "mf", "mofo", "mfer",
+  "shit", "sh*t", "sht", "sh1t", "bullshit", "shithead", "sh*thead", "shitface",
+  "dipshit", "dumbfuck", "fuckwit", "fuckface",
+  "bitch", "b*tch", "btch", "biatch", "bich", "bitches",
+  "asshole", "a**hole", "ashole", "arse", "asswipe", "dumbass", "jackass",
+  "bastard", "b*stard", "bastards", "bastardly",
+  "dick", "d*ck", "dik", "cock", "c*ck", "cocksucker",
+  "pussy", "p*ssy", "pusy",
+  "whore", "wh*re", "slut", "sl*t", "cunt", "c*nt",
+  "prick", "twat", "wanker", "tosser", "douchebag", "douche",
+  "faggot", "f*ggot", "fag", "nigger", "n*gger",
+  "idiot", "moron", "retard"
 ];
 
 const PHRASE_ABUSE_WORDS = [
-  "fuck-off", "f*ck-off", "fuck-you", "f*ck-you", "go-fuck-yourself",
-  "shut-the-fuck-up", "stfu", "gtfo", "wtf", "wth", "ffs", "idgaf", "lmfao",
-  "lmao", "pos", "sob", "piss-off", "screw-you", "eat-shit", "kiss-my-ass",
-  "piece-of-shit", "holy-shit", "what-the-fuck", "for-fucks-sake",
-  "dont-give-a-fuck", "dont-give-a-shit", "fml", "bs"
+  "fuck off", "fuck-off", "f*ck off", "f*ck-off",
+  "fuck you", "fuck-you", "f*ck you", "f*ck-you",
+  "go fuck yourself", "go-fuck-yourself",
+  "shut the fuck up", "shut-the-fuck-up",
+  "stfu", "gtfo", "wtf", "ffs", "idgaf",
+  "pos", "sob",
+  "piss off", "piss-off",
+  "screw you", "screw-you",
+  "eat shit", "eat-shit",
+  "kiss my ass", "kiss-my-ass",
+  "piece of shit", "piece-of-shit",
+  "holy shit", "holy-shit",
+  "what the fuck", "what-the-fuck",
+  "for fucks sake", "for-fucks-sake",
+  "dont give a fuck", "dont-give-a-fuck",
+  "dont give a shit", "dont-give-a-shit"
 ];
 
 const buildWordRegex = (words) => {
   const pattern = words
-    .map((w) => escapeRegex(w).replace(/-/g, "[\\s-]+"))
+    .map((w) => {
+      const escaped = escapeRegex(w).replace(/\\\*/g, "[a-z0-9*]*");
+      return escaped.replace(/[-\s]+/g, "[\\s-]+");
+    })
     .join("|");
   return new RegExp(`(?<![a-z0-9])(?:${pattern})(?![a-z0-9])`, "i");
 };
@@ -625,9 +650,7 @@ function ensureChatEnhancementStyles() {
 }
 
 function isAbusiveText(text) {
-  const s = String(text || '').trim();
-  if (!s) return false;
-  return ABUSE_PATTERNS.some(rx => rx.test(s));
+  return isAbusive(text);
 }
 
 function containsPhoneNumber(text) {
@@ -1162,6 +1185,7 @@ async function cancelMatching() {
 
   homeView();
 }
+
 async function openChat() {
   currentView = 'chat';
   chatEnded = false;
@@ -1680,6 +1704,7 @@ async function subscribeChat() {
       }
     });
 }
+
 async function refreshReactions(id) {
   const {data,error}=await supabase
     .from('message_reactions')
@@ -2254,4 +2279,4 @@ function showInfo(type) {
   alert(`${type}\n\n${content[type]||''}`);
 }
 
-homeView();
+homeView(); 
