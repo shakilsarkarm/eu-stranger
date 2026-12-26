@@ -15,7 +15,7 @@ let activeMemberCount = 1;
 let peakActiveMembersToday = 1;
 let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
-let lastMessageAt = null, replyTarget = null, typingTimeout = null;
+let lastMessageAt = null, roomOpenedAt = null, replyTarget = null, typingTimeout = null;
 let activeReactionBar = null, activeReactionTray = null;
 let leaveConfirmArmed = false, leaveConfirmTimer = null;
 let nextConfirmArmed = false, nextConfirmTimer = null;
@@ -295,7 +295,12 @@ async function removeChatChannels() {
   try { if (mc) await supabase?.removeChannel(mc); } catch (_) {}
   try { if (cc) await supabase?.removeChannel(cc); } catch (_) {}
 }
-function resetMessageTracking() { closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); lastMessageAt = null; renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); }
+function resetMessageTracking() {
+  closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm();
+  lastMessageAt = null;
+  roomOpenedAt = new Date().toISOString();
+  renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear();
+}
 function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
 
 document.addEventListener('click', (e) => {
@@ -341,9 +346,10 @@ function shell(content) {
 function homeView() {
   chatEnded = false; leavingBusy = false; matchingBusy = false;
   stopTimers(); removeChatChannels(); resetMessageTracking();
-  currentView = 'home'; chatId = null; replyTarget = null;
+  currentView = 'home'; chatId = null; roomOpenedAt = null; replyTarget = null;
   shell(`<section class="hero-card"><div class="hero-art"><span>💬</span><i>✨</i><b>💗</b></div><p class="eyebrow">A LITTLE CHAT, A NEW CONNECTION</p><h1>Someone new is just a hello away.</h1><p class="subhead">Meet a random stranger. Share a smile. Keep it kind.</p><div class="feature-pills"><span>💜 Anonymous</span><span>🌸 Text only</span><span>🫧 Temporary chats</span></div><button class="start-btn" id="startBtn">Start chatting <span>→</span></button><p class="privacy-note">Never share passwords, phone numbers, addresses or personal contact details.</p></section>`);
-  $('#startBtn').addEventListener('click', () => hasAcceptedRules() ? startMatching(true) : rulesView());
+  // সবসময় রুলবুক দেখাবে
+  $('#startBtn').addEventListener('click', () => rulesView());
 }
 
 function rulesView() {
@@ -463,7 +469,6 @@ async function openChat() {
   await loadMessages(true);
   await subscribeChat();
 
-  // শুধু নতুন মেসেজ পোলিং; কোনো অটো-ডিসকানেক্ট বা chats status দিয়ে জোর করে কাটা হবে না
   messagePollTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
     await loadMessages(false);
@@ -485,6 +490,7 @@ async function loadMessages(initial = false) {
   if (!chatId || currentView !== 'chat') return;
   const activeRoomId = chatId;
   let q = supabase.from('messages').select('id,chat_id,sender_id,body,created_at,delivered_at,seen_at,reply_to').eq('chat_id', activeRoomId).order('created_at', { ascending: true }).order('id', { ascending: true }).limit(200);
+  if (roomOpenedAt) q = q.gte('created_at', roomOpenedAt);
   if (!initial && lastMessageAt) q = q.gte('created_at', lastMessageAt);
   const { data, error } = await q;
   if (error || chatId !== activeRoomId) return;
@@ -495,6 +501,7 @@ async function loadMessages(initial = false) {
 
 async function renderMessage(m) {
   if (currentView !== 'chat' || m.chat_id !== chatId) return;
+  if (roomOpenedAt && new Date(m.created_at).getTime() < new Date(roomOpenedAt).getTime()) return;
   const box = $('#messages');
   if (!box || renderedMessageIds.has(m.id) || renderingMessageIds.has(m.id)) return;
   renderingMessageIds.add(m.id);
@@ -680,6 +687,7 @@ async function leaveChat(continueMatching = false) {
   matchingBusy = false;
   chatEnded = false;
   chatId = null;
+  roomOpenedAt = null;
   replyTarget = null;
   resetMessageTracking();
   await removeChatChannels();
