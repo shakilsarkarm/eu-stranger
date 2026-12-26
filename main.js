@@ -23,6 +23,7 @@ let nextConfirmTimer = null;
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 
+const RECENT_EMOJI_KEY = 'eu-recent-emojis';
 const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
 
 const WHATSAPP_EMOJI_GROUPS = [
@@ -56,6 +57,77 @@ const time = v => new Date(v).toLocaleTimeString([], {
 });
 
 const $ = s => document.querySelector(s);
+
+function getRecentEmojis() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || '[]');
+    return Array.isArray(raw) ? raw.slice(0, 14) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentEmoji(emoji) {
+  const next = [emoji, ...getRecentEmojis().filter(x => x !== emoji)].slice(0, 14);
+  localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next));
+}
+
+function buildEmojiPickerHtml(activeGroupIndex = 0) {
+  const recents = getRecentEmojis();
+  const groups = recents.length
+    ? [{ label: 'Recents', items: recents }, ...WHATSAPP_EMOJI_GROUPS]
+    : WHATSAPP_EMOJI_GROUPS;
+
+  const safeIdx = Math.max(0, Math.min(activeGroupIndex, groups.length - 1));
+  const group = groups[safeIdx];
+
+  return `
+    <div class="eu-emoji-tabs" role="tablist" aria-label="Emoji categories">
+      ${groups.map((g, i) => `
+        <button type="button"
+          role="tab"
+          aria-selected="${i === safeIdx}"
+          class="${i === safeIdx ? 'active' : ''}"
+          data-emoji-tab="${i}"
+          title="${esc(g.label)}">
+          ${esc(g.items[0] || '😀')}
+        </button>
+      `).join('')}
+      <button type="button" id="closeEmojiPicker" aria-label="Close emoji picker">✕</button>
+    </div>
+    <div class="eu-emoji-scroll">
+      <div class="eu-emoji-label">${esc(group.label)}</div>
+      <div class="eu-emoji-grid">
+        ${group.items.map(x =>
+          `<button type="button" data-emoji="${esc(x)}">${esc(x)}</button>`
+        ).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function bindEmojiPickerEvents() {
+  const picker = $('#emojiPicker');
+  if (!picker) return;
+
+  picker.querySelectorAll('[data-emoji-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.emojiTab);
+      picker.dataset.tabIndex = String(idx);
+      picker.innerHTML = buildEmojiPickerHtml(idx);
+      bindEmojiPickerEvents();
+    });
+  });
+
+  picker.querySelectorAll('[data-emoji]').forEach(btn => {
+    btn.addEventListener('click', () => insertEmoji(btn.dataset.emoji));
+  });
+
+  picker.querySelector('#closeEmojiPicker')?.addEventListener('click', () => {
+    picker.hidden = true;
+    delete picker.dataset.reactMessageId;
+  });
+}
 
 function ensureChatEnhancementStyles() {
   if (document.getElementById('eu-chat-enhancements')) return;
@@ -257,6 +329,89 @@ function ensureChatEnhancementStyles() {
       transform:scale(1.12);
     }
 
+    .eu-emoji-picker {
+      position:fixed !important;
+      left:50% !important;
+      right:auto !important;
+      bottom:12px !important;
+      transform:translateX(-50%) !important;
+      width:min(calc(100% - 20px), 520px) !important;
+      max-height:46vh !important;
+      z-index:9997 !important;
+      display:flex !important;
+      flex-direction:column !important;
+      padding:0 !important;
+      border-radius:20px !important;
+      background:var(--card-bg, #22262c) !important;
+      color:var(--text, #fff) !important;
+      border:1px solid rgba(150,140,170,.22) !important;
+      box-shadow:0 14px 40px rgba(0,0,0,.32) !important;
+      overflow:hidden !important;
+    }
+
+    .eu-emoji-picker[hidden] {
+      display:none !important;
+    }
+
+    .eu-emoji-tabs {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:4px;
+      padding:8px 10px;
+      border-bottom:1px solid rgba(150,140,170,.18);
+      background:rgba(0,0,0,.08);
+    }
+
+    .eu-emoji-tabs button {
+      flex:1;
+      height:34px;
+      border:0;
+      border-radius:10px;
+      background:transparent;
+      color:inherit;
+      font-size:17px;
+      cursor:pointer;
+      opacity:.72;
+    }
+
+    .eu-emoji-tabs button.active {
+      opacity:1;
+      background:rgba(155,140,245,.24);
+    }
+
+    .eu-emoji-scroll {
+      padding:8px 12px 14px;
+      overflow-y:auto;
+    }
+
+    .eu-emoji-label {
+      font-size:12px;
+      font-weight:600;
+      opacity:.7;
+      margin:8px 4px 6px;
+    }
+
+    .eu-emoji-grid {
+      display:grid;
+      grid-template-columns:repeat(7, minmax(0, 1fr));
+      gap:4px;
+    }
+
+    .eu-emoji-grid button {
+      height:40px;
+      border:0;
+      border-radius:10px;
+      background:transparent;
+      color:inherit;
+      font-size:24px;
+      cursor:pointer;
+    }
+
+    .eu-emoji-grid button:hover {
+      background:rgba(155,140,245,.18);
+    }
+
     .next-btn.armed {
       background:rgba(155, 140, 245, .26) !important;
       color:#e6dcff !important;
@@ -392,6 +547,11 @@ document.addEventListener('click', e => {
   if (nextConfirmArmed && !e.target.closest('#nextBtn')) {
     resetNextConfirm();
   }
+  const picker = $('#emojiPicker');
+  if (picker && !picker.hidden && !e.target.closest('#emojiPicker, #emojiBtn')) {
+    picker.hidden = true;
+    delete picker.dataset.reactMessageId;
+  }
 });
 
 document.addEventListener('keydown', e => {
@@ -400,6 +560,11 @@ document.addEventListener('keydown', e => {
     closeReactionTray();
     resetLeaveConfirm();
     resetNextConfirm();
+    const picker = $('#emojiPicker');
+    if (picker) {
+      picker.hidden = true;
+      delete picker.dataset.reactMessageId;
+    }
   }
 });
 
@@ -784,7 +949,8 @@ async function cancelMatching() {
 
   homeView();
 }
-async function openChat() {
+
+ async function openChat() {
   currentView = 'chat';
   chatEnded = false;
   replyTarget = null;
@@ -855,11 +1021,7 @@ async function openChat() {
         </button>
       </div>
 
-      <div class="emoji-picker" id="emojiPicker" hidden>
-        ${EMOJIS.map(x =>
-          `<button type="button" data-emoji="${x}">${x}</button>`
-        ).join('')}
-      </div>
+      <div class="emoji-picker eu-emoji-picker" id="emojiPicker" hidden></div>
 
     </section>
   `);
@@ -870,9 +1032,12 @@ async function openChat() {
   $('#composer').addEventListener('submit', sendMessage);
   $('#emojiBtn').addEventListener('click', toggleEmojiPicker);
 
-  document.querySelectorAll('[data-emoji]').forEach(b => {
-    b.addEventListener('click', () => insertEmoji(b.dataset.emoji));
-  });
+  const picker = $('#emojiPicker');
+  if (picker) {
+    picker.dataset.tabIndex = '0';
+    picker.innerHTML = buildEmojiPickerHtml(0);
+    bindEmojiPickerEvents();
+  }
 
   $('#messageInput').addEventListener('input', sendTyping);
 
@@ -1434,11 +1599,20 @@ function clearReply() {
 
 function toggleEmojiPicker() {
   const p=$('#emojiPicker');
+  if(!p)return;
   delete p.dataset.reactMessageId;
-  p.hidden=!p.hidden;
+  const nextHidden=!p.hidden;
+  p.hidden=nextHidden;
+  if(!nextHidden) {
+    const idx=Number(p.dataset.tabIndex||0);
+    p.innerHTML=buildEmojiPickerHtml(idx);
+    bindEmojiPickerEvents();
+  }
 }
 
 async function insertEmoji(e) {
+  saveRecentEmoji(e);
+
   const p=$('#emojiPicker');
   const reactMsgId = p?.dataset.reactMessageId;
 
@@ -1454,7 +1628,11 @@ async function insertEmoji(e) {
   i.value+=e;
   i.focus();
 
-  p.hidden=true;
+  const idx=Number(p?.dataset.tabIndex||0);
+  if (p && !p.hidden) {
+    p.innerHTML=buildEmojiPickerHtml(idx);
+    bindEmojiPickerEvents();
+  }
 }
 
 let typingSentAt = 0;
@@ -1764,3 +1942,4 @@ function showInfo(type) {
 }
 
 homeView();
+ 
