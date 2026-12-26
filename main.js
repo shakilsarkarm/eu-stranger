@@ -12,12 +12,14 @@ let messageChannel = null, chatChannel = null;
 let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
 let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
+let activeReactionBar = null;
 
 // Duplicate message prevention sets
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 
 const EMOJIS = ['❤️','😂','😍','👍','😮','😢','🔥','👏','🥰','✨'];
+const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🙏','🎉'];
 
 const esc = (s='') => String(s).replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -114,6 +116,46 @@ function ensureChatEnhancementStyles() {
       transform:scale(1.06);
     }
 
+    .eu-quick-reactions {
+      position:fixed;
+      z-index:9998;
+      display:flex;
+      align-items:center;
+      gap:4px;
+      padding:6px 10px;
+      border-radius:999px;
+      background:rgba(34, 38, 44, .96);
+      box-shadow:0 12px 32px rgba(0,0,0,.28);
+      border:1px solid rgba(255,255,255,.12);
+    }
+
+    .eu-quick-reactions button {
+      width:34px;
+      height:34px;
+      border:0;
+      border-radius:999px;
+      background:transparent;
+      color:#fff;
+      font-size:20px;
+      line-height:1;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      cursor:pointer;
+      transition:transform .12s ease, background .12s ease;
+    }
+
+    .eu-quick-reactions button:hover {
+      transform:scale(1.18);
+      background:rgba(255,255,255,.12);
+    }
+
+    .eu-quick-reactions .eu-more-emoji {
+      background:rgba(255,255,255,.14);
+      font-size:18px;
+      font-weight:700;
+    }
+
     .message-tools {
       display:none !important;
     }
@@ -191,6 +233,26 @@ function ensureChatEnhancementStyles() {
   document.head.append(style);
 }
 
+function closeReactionBar() {
+  if (activeReactionBar) {
+    activeReactionBar.remove();
+    activeReactionBar = null;
+  }
+}
+
+document.addEventListener('click', e => {
+  if (!activeReactionBar) return;
+  if (
+    e.target.closest('.eu-quick-reactions') ||
+    e.target.closest('.eu-react-corner')
+  ) return;
+  closeReactionBar();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeReactionBar();
+});
+
 function stopTimers() {
   clearInterval(matchTimer);
   clearInterval(heartbeatTimer);
@@ -213,6 +275,7 @@ async function removeChannels() {
 }
 
 function resetMessageTracking() {
+  closeReactionBar();
   lastMessageAt = null;
   lastMessageId = null;
   renderedMessageIds.clear();
@@ -890,8 +953,11 @@ async function renderMessage(m) {
     const bubble = el.querySelector('.bubble');
     attachSwipeToReply(el, bubble, m);
 
-    el.querySelector('[data-react]')
-      ?.addEventListener('click',()=>showReactions(m.id));
+    const reactBtn = el.querySelector('[data-react]');
+    reactBtn?.addEventListener('click', e => {
+      e.stopPropagation();
+      showReactions(m.id, reactBtn);
+    });
 
     bubble?.addEventListener('dblclick',async()=>{
       try {
@@ -1076,12 +1142,57 @@ async function refreshReactions(id) {
   });
 }
 
-async function showReactions(id) {
-  const chosen=prompt(`React with one emoji:\n${EMOJIS.join(' ')}`);
+function showReactions(id, anchorEl) {
+  const existingForSame = activeReactionBar?.dataset.messageId === String(id);
+  closeReactionBar();
+  if (existingForSame) return;
 
-  if(chosen && EMOJIS.includes(chosen)) {
-    await toggleReaction(id,chosen);
-  }
+  ensureChatEnhancementStyles();
+
+  const bar = document.createElement('div');
+  bar.className = 'eu-quick-reactions';
+  bar.dataset.messageId = String(id);
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'Quick reactions');
+
+  bar.innerHTML = `
+    ${QUICK_REACTIONS.map(emoji =>
+      `<button type="button" data-quick-emoji="${emoji}" aria-label="React ${emoji}">${emoji}</button>`
+    ).join('')}
+    <button type="button" class="eu-more-emoji" data-more-emoji aria-label="More reactions">+</button>
+  `;
+
+  document.body.append(bar);
+  activeReactionBar = bar;
+
+  const rect = anchorEl?.getBoundingClientRect();
+  const barRect = bar.getBoundingClientRect();
+  const pad = 10;
+
+  let left = rect ? rect.left + rect.width / 2 - barRect.width / 2 : window.innerWidth / 2 - barRect.width / 2;
+  left = Math.max(pad, Math.min(left, window.innerWidth - barRect.width - pad));
+
+  let top = rect ? rect.top - barRect.height - 10 : 80;
+  if (top < pad && rect) top = rect.bottom + 10;
+
+  bar.style.left = `${left}px`;
+  bar.style.top = `${top}px`;
+
+  bar.querySelectorAll('[data-quick-emoji]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const emoji = btn.dataset.quickEmoji;
+      closeReactionBar();
+      await toggleReaction(id, emoji);
+    });
+  });
+
+  bar.querySelector('[data-more-emoji]')?.addEventListener('click', () => {
+    closeReactionBar();
+    const picker = $('#emojiPicker');
+    if (!picker) return;
+    picker.hidden = false;
+    picker.dataset.reactMessageId = String(id);
+  });
 }
 
 async function toggleReaction(id,emoji) {
@@ -1126,16 +1237,27 @@ function clearReply() {
 
 function toggleEmojiPicker() {
   const p=$('#emojiPicker');
+  delete p.dataset.reactMessageId;
   p.hidden=!p.hidden;
 }
 
-function insertEmoji(e) {
+async function insertEmoji(e) {
+  const p=$('#emojiPicker');
+  const reactMsgId = p?.dataset.reactMessageId;
+
+  if (reactMsgId) {
+    delete p.dataset.reactMessageId;
+    p.hidden = true;
+    await toggleReaction(reactMsgId, e);
+    return;
+  }
+
   const i=$('#messageInput');
 
   i.value+=e;
   i.focus();
 
-  $('#emojiPicker').hidden=true;
+  p.hidden=true;
 }
 
 let typingSentAt = 0;
@@ -1377,7 +1499,6 @@ function showChatMenu() {
     reportUser();
   }
 }
-
 async function reportUser() {
   const reason=prompt('Why are you reporting this stranger?');
 
