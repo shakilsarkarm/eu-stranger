@@ -24,6 +24,7 @@ let adminIncludeResolved = false, adminIncludeInactive = false;
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 const scannedAbuseMessageIds = new Set();
+const messageCache = new Map();
 const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
 const MAX_ABUSE_WARNINGS = 5;
 const ABUSE_WARN_KEY = (uid) => `eu-abuse-warns-${uid || 'anon'}`;
@@ -140,11 +141,18 @@ function ensureChatEnhancementStyles() {
   style.textContent = `
     .brand-mini { display:inline-flex !important; align-items:center !important; gap:9px !important; cursor:pointer; }
     .eu-logo-svg { flex:0 0 auto; border-radius:999px; }
-    .message-row { display:flex !important; width:100%; position:relative; touch-action:pan-y; }
+    .message-row { display:flex !important; width:100%; position:relative; touch-action:pan-y; transition:transform .16s ease; }
     .message-row.mine { justify-content:flex-end !important; }
     .message-row.theirs { justify-content:flex-start !important; }
-    .message-row .bubble { position:relative; padding-right:34px; }
+    .message-row.swiping { transition:none; }
+    .message-row .bubble { position:relative; padding-right:34px; cursor:pointer; user-select:none; -webkit-user-select:none; }
+    .eu-reply-cue { position:absolute; left:-32px; top:50%; transform:translateY(-50%); font-size:16px; opacity:0; transition:opacity .12s ease; pointer-events:none; }
+    .message-row.reply-ready .eu-reply-cue { opacity:1; }
     .eu-react-corner { position:absolute; top:6px; right:6px; width:24px; height:24px; border:0; border-radius:999px; background:rgba(255,255,255,.55); color:#2b2340; font-size:13px; cursor:pointer; }
+    .reply-preview { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 12px 6px; padding:8px 12px; border-left:3px solid #9b8cf5; border-radius:10px; background:rgba(155,140,245,.16); font-size:13px; }
+    .reply-preview[hidden] { display:none !important; }
+    .reply-preview-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .reply-cancel-btn { border:0; background:transparent; color:inherit; font-size:16px; cursor:pointer; padding:0 4px; }
     .eu-quick-reactions { position:fixed; z-index:9998; display:flex; gap:4px; padding:6px 10px; border-radius:999px; background:rgba(34,38,44,.96); }
     .eu-quick-reactions button { width:34px; height:34px; border:0; border-radius:999px; background:transparent; color:#fff; font-size:20px; cursor:pointer; }
     .eu-wa-tray-backdrop { position:fixed; inset:0; z-index:9999; display:flex; align-items:flex-end; justify-content:center; background:rgba(12,10,24,.45); }
@@ -299,9 +307,27 @@ function resetMessageTracking() {
   closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm();
   lastMessageAt = null;
   roomOpenedAt = new Date().toISOString();
-  renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear();
+  renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); messageCache.clear();
 }
 function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
+
+function setReplyTarget(m) {
+  if (!m) return clearReply();
+  replyTarget = { id: m.id, body: m.body, sender_id: m.sender_id };
+  const box = $('#replyPreview');
+  if (!box) return;
+  const who = m.sender_id === user?.id ? 'You' : 'Stranger';
+  box.innerHTML = `<div class="reply-preview-text">Replying to <strong>${esc(who)}</strong>: ${esc(m.body)}</div><button type="button" class="reply-cancel-btn" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>`;
+  box.hidden = false;
+  box.querySelector('#cancelReplyBtn')?.addEventListener('click', clearReply);
+  $('#messageInput')?.focus();
+}
+
+function clearReply() {
+  replyTarget = null;
+  const p = $('#replyPreview');
+  if (p) { p.hidden = true; p.innerHTML = ''; }
+}
 
 document.addEventListener('click', (e) => {
   if (activeReactionBar && !e.target.closest('.eu-quick-reactions, .eu-react-corner')) closeReactionBar();
@@ -313,7 +339,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm();
+    closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); clearReply();
     $('#reportModal')?.remove();
     const picker = $('#emojiPicker');
     if (picker) { picker.hidden = true; delete picker.dataset.reactMessageId; }
@@ -348,7 +374,6 @@ function homeView() {
   stopTimers(); removeChatChannels(); resetMessageTracking();
   currentView = 'home'; chatId = null; roomOpenedAt = null; replyTarget = null;
   shell(`<section class="hero-card"><div class="hero-art"><span>💬</span><i>✨</i><b>💗</b></div><p class="eyebrow">A LITTLE CHAT, A NEW CONNECTION</p><h1>Someone new is just a hello away.</h1><p class="subhead">Meet a random stranger. Share a smile. Keep it kind.</p><div class="feature-pills"><span>💜 Anonymous</span><span>🌸 Text only</span><span>🫧 Temporary chats</span></div><button class="start-btn" id="startBtn">Start chatting <span>→</span></button><p class="privacy-note">Never share passwords, phone numbers, addresses or personal contact details.</p></section>`);
-  // সবসময় রুলবুক দেখাবে
   $('#startBtn').addEventListener('click', () => rulesView());
 }
 
@@ -480,6 +505,62 @@ async function openChat() {
   }, 15000);
 }
 
+function attachReplyGestures(el, m) {
+  let startX = 0, startY = 0, dx = 0, tracking = false, pressTimer = null, longPressed = false;
+  const bubble = el.querySelector('.bubble');
+  if (!bubble) return;
+
+  el.addEventListener('touchstart', (e) => {
+    if (e.target.closest('[data-react], [data-reaction]')) return;
+    const t = e.touches?.[0];
+    if (!t) return;
+    startX = t.clientX; startY = t.clientY; dx = 0; tracking = true; longPressed = false;
+    el.classList.add('swiping');
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      if (tracking && Math.abs(dx) < 8) {
+        longPressed = true;
+        setReplyTarget(m);
+      }
+    }, 450);
+  }, { passive: true });
+
+  el.addEventListener('touchmove', (e) => {
+    if (!tracking) return;
+    const t = e.touches?.[0];
+    if (!t) return;
+    const moveX = t.clientX - startX;
+    const moveY = t.clientY - startY;
+    if (Math.abs(moveY) > 24 && Math.abs(moveX) < 18) return;
+    if (moveX > 0) {
+      dx = Math.min(moveX, 78);
+      el.style.transform = `translateX(${dx}px)`;
+      el.classList.toggle('reply-ready', dx >= 46);
+    }
+  }, { passive: true });
+
+  const finishTouch = () => {
+    clearTimeout(pressTimer);
+    if (!tracking) return;
+    tracking = false;
+    el.classList.remove('swiping');
+    const shouldReply = dx >= 46;
+    dx = 0;
+    el.style.transform = '';
+    el.classList.remove('reply-ready');
+    if (shouldReply && !longPressed) setReplyTarget(m);
+  };
+
+  el.addEventListener('touchend', finishTouch);
+  el.addEventListener('touchcancel', finishTouch);
+
+  bubble.addEventListener('click', (e) => {
+    if (e.target.closest('[data-react], [data-reaction]')) return;
+    if (longPressed) { longPressed = false; return; }
+    setReplyTarget(m);
+  });
+}
+
 async function scanStrangerMessageForAbuse(m) {
   if (!m || m.sender_id === user.id || scannedAbuseMessageIds.has(m.id) || !isAbusive(m.body)) return;
   scannedAbuseMessageIds.add(m.id);
@@ -506,16 +587,25 @@ async function renderMessage(m) {
   if (!box || renderedMessageIds.has(m.id) || renderingMessageIds.has(m.id)) return;
   renderingMessageIds.add(m.id);
   try {
+    messageCache.set(m.id, m);
     await scanStrangerMessageForAbuse(m);
     box.querySelector('.empty-chat')?.remove();
     let reply = '';
-    if (m.reply_to) { const { data: r } = await supabase.from('messages').select('body,sender_id').eq('id', m.reply_to).eq('chat_id', chatId).maybeSingle(); if (r) reply = `<div class="quoted">${r.sender_id === user.id ? 'You' : 'Stranger'}: ${esc(r.body)}</div>`; }
+    if (m.reply_to) {
+      const cached = messageCache.get(m.reply_to);
+      if (cached) reply = `<div class="quoted">${cached.sender_id === user.id ? 'You' : 'Stranger'}: ${esc(cached.body)}</div>`;
+      else {
+        const { data: r } = await supabase.from('messages').select('body,sender_id').eq('id', m.reply_to).eq('chat_id', chatId).maybeSingle();
+        if (r) reply = `<div class="quoted">${r.sender_id === user.id ? 'You' : 'Stranger'}: ${esc(r.body)}</div>`;
+      }
+    }
     const mine = m.sender_id === user.id;
     const { data: reactions } = await supabase.from('message_reactions').select('user_id,emoji').eq('message_id', m.id);
     const el = document.createElement('article');
     el.className = `message-row ${mine ? 'mine' : 'theirs'}`; el.dataset.messageId = m.id;
-    el.innerHTML = `<div class="bubble ${mine ? 'mine' : 'theirs'}"><button type="button" class="eu-react-corner" data-react="${m.id}" aria-label="React">☺</button>${reply}<div class="bubble-body">${esc(m.body)}</div><div class="bubble-meta"><time>${time(m.created_at)}</time>${mine ? `<span class="receipt" data-receipt="${m.id}">${receipt(m)}</span>` : ''}</div>${renderReactions(reactions || [], m.id)}</div>`;
+    el.innerHTML = `<span class="eu-reply-cue" aria-hidden="true">↩</span><div class="bubble ${mine ? 'mine' : 'theirs'}"><button type="button" class="eu-react-corner" data-react="${m.id}" aria-label="React">☺</button>${reply}<div class="bubble-body">${esc(m.body)}</div><div class="bubble-meta"><time>${time(m.created_at)}</time>${mine ? `<span class="receipt" data-receipt="${m.id}">${receipt(m)}</span>` : ''}</div>${renderReactions(reactions || [], m.id)}</div>`;
     box.append(el); renderedMessageIds.add(m.id); lastMessageAt = m.created_at;
+    attachReplyGestures(el, m);
     el.querySelector('[data-react]')?.addEventListener('click', (e) => { e.stopPropagation(); showReactions(m.id, e.currentTarget); });
     el.querySelectorAll('[data-reaction]').forEach((b) => b.addEventListener('click', () => toggleReaction(m.id, b.dataset.reaction)));
     if (!mine) await safeRpc(supabase, 'mark_chat_message_delivered', { p_message_id: m.id });
@@ -608,7 +698,6 @@ function showReactions(id, anchorEl) {
 }
 
 async function toggleReaction(id, emoji) { const { error } = await safeRpc(supabase, 'toggle_message_reaction', { p_message_id: id, p_emoji: emoji }); if (error) setNotice(error.message); else { setNotice('', 'success'); await refreshReactions(id); } }
-function clearReply() { replyTarget = null; const p = $('#replyPreview'); if (p) p.hidden = true; }
 function toggleEmojiPicker() { const p = $('#emojiPicker'); if (!p) return; delete p.dataset.reactMessageId; const nextHidden = !p.hidden; p.hidden = nextHidden; if (!nextHidden) { p.innerHTML = buildEmojiPickerHtml(Number(p.dataset.tabIndex || 0)); bindEmojiPickerEvents(); } }
 async function insertEmoji(e) { saveRecentEmoji(e); const p = $('#emojiPicker'); const mid = p?.dataset.reactMessageId; if (mid) { delete p.dataset.reactMessageId; p.hidden = true; await toggleReaction(mid, e); return; } const i = $('#messageInput'); i.value += e; i.focus(); }
 
