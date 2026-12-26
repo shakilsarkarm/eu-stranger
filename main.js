@@ -26,7 +26,7 @@ const renderingMessageIds = new Set();
 const scannedAbuseMessageIds = new Set();
 const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
 const ABUSE_PATTERNS = [
-  /\b(bal|b\*l|baal|baler|balchal|banchod|b\*nchod|ban\*chod|madarchod|m\*darchod|khanki|khankir|khankir-pola|choda|chudi|chud|chudir|chudir-bhai|chodna|chodachudi|chodmarani|haramjada|haramkhor|haramir|shala|shalar|kuttar-baccha|shuorer-baccha|bokachoda|gadhachoda|fokinni|luchcha|bolod|abal|beshya|magi|magi-r-pola|bara|lund|hoga|pacha|bal-fal|chud-kha|chup-kor-harami)\b/i,
+  /\b(bal|b\*l|baal|baler|balchal|banchod|b\*nchod|ban\*chod|madarchod|m\*darchod|khanki|khankir|khankir-pola|choda|chudi|chud|cdi||chudir|chudir-bhai|chodna|chodachudi|chodmarani|haramjada|haramkhor|haramir|shala|shalar|kuttar-baccha|shuorer-baccha|bokachoda|gadhachoda|fokinni|luchcha|bolod|abal|beshya|magi|magi-r-pola|bara|lund|hoga|pacha|bal-fal|chud-kha|chup-kor-harami)\b/i,
   /\b(fuck|f\*ck|f\*\*k|fck|fuk|fukc|phuck|fuq|fk|fking|fkn|fucking|fucked|fucker|fuckers|motherfucker|mf|mofo|mfer|shit|sh\*t|sht|sh1t|bullshit|bs|bitch|b\*tch|btch|biatch|bich|bitches|asshole|a\*\*hole|ashole|ass|arse|bastard|b\*stard|dick|d\*ck|dik|cock|c\*ck|pussy|p\*ssy|pusy|whore|wh\*re|slut|sl\*t|cunt|c\*nt|prick|twat|wanker|tosser|douchebag|douche|dumbass|jackass|asswipe|shithead|sh\*thead|dipshit|fuckwit|dumbfuck|fuckface|shitface|cocksucker|faggot|f\*ggot|fag|nigger|n\*gger|negro|idiot|moron|retard|bastards|bitches|bastardly)\b/i,
   /\b(fuck-off|f\*ck-off|fuck-you|f\*ck-you|go-fuck-yourself|shut-the-fuck-up|stfu|gtfo|wtf|wth|ffs|idgaf|idc|lmfao|lmao|pos|sob|piss-off|screw-you|eat-shit|kiss-my-ass|piece-of-shit|holy-shit|what-the-fuck|for-fucks-sake|dont-give-a-fuck|dont-give-a-shit|fml|af|bs)\b/i
 ];
