@@ -413,15 +413,25 @@ async function matchNext() {
       const { data, error } = await safeRpc(supabase, 'find_or_create_chat');
       if (error) throw error;
       if (data?.status === 'banned') throw new Error('This account is temporarily banned.');
-      if (data?.status === 'matched' && data.chat_id) { stopTimers(); chatId = data.chat_id; await openChat(); }
-      else if (data?.status === 'waiting') { if ($('#matchStatus')) $('#matchStatus').textContent = 'You are in the queue.'; }
-      else throw new Error(data?.message || 'Unexpected matching response.');
-    } catch (e) { if ($('#matchStatus')) $('#matchStatus').textContent = e.message || 'Matching failed.'; stopTimers(); }
-    finally { matchingBusy = false; }
+      if (data?.status === 'matched' && data.chat_id) {
+        stopTimers();
+        chatId = data.chat_id;
+        await openChat();
+      } else if (data?.status === 'waiting') {
+        if ($('#matchStatus')) $('#matchStatus').textContent = 'You are in the queue.';
+      } else {
+        throw new Error(data?.message || 'Unexpected matching response.');
+      }
+    } catch (e) {
+      if ($('#matchStatus')) $('#matchStatus').textContent = e.message || 'Matching failed.';
+      stopTimers();
+    } finally {
+      matchingBusy = false;
+    }
   };
   await check();
   if (currentView === 'matching') {
-    matchTimer = setInterval(check, 2200);
+    matchTimer = setInterval(check, 2400);
     heartbeatTimer = setInterval(async () => {
       await safeRpc(supabase, 'eu_heartbeat');
       try { await presenceChannel?.track({ user_id: user.id, view: currentView, at: Date.now() }); } catch (_) {}
@@ -449,30 +459,15 @@ async function openChat() {
   if (picker) { picker.dataset.tabIndex = '0'; picker.innerHTML = buildEmojiPickerHtml(0); bindEmojiPickerEvents(); }
   $('#messageInput').addEventListener('input', sendTyping);
 
-  const { data: room } = await supabase.from('chats').select('id,status').eq('id', activeRoomId).maybeSingle();
-  if (room?.status === 'ended') {
-    strangerLeft('This chat already ended.');
-    return;
-  }
-
   await joinSitePresence();
   await loadMessages(true);
   await subscribeChat();
 
+  // শুধু নতুন মেসেজ পোলিং; কোনো অটো-ডিসকানেক্ট বা chats status দিয়ে জোর করে কাটা হবে না
   messagePollTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
     await loadMessages(false);
-
-    const { data: chatRow, error: chatErr } = await supabase
-      .from('chats')
-      .select('status')
-      .eq('id', activeRoomId)
-      .maybeSingle();
-
-    if (!chatErr && chatRow?.status === 'ended') {
-      strangerLeft();
-    }
-  }, 3500);
+  }, 2500);
 
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
@@ -554,7 +549,9 @@ async function subscribeChat() {
 
   chatChannel = supabase.channel(`eu-chat-${id}`)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chats', filter: `id=eq.${id}` }, (p) => {
-      if (chatId === id && p.new?.status === 'ended') strangerLeft();
+      if (chatId === id && p.new?.id === id && p.new?.status === 'ended') {
+        strangerLeft();
+      }
     })
     .on('broadcast', { event: 'typing' }, (p) => {
       if (chatId !== id) return;
