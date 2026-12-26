@@ -835,7 +835,7 @@ function rulesView() {
 
       <label class="agree">
         <input type="checkbox" id="agreeBox">
-        <span>I am 18 or older and agree to the community rules.</span>
+        <span>I agreed to the community rules.</span>
       </label>
 
       <button class="start-btn full" id="confirmStart" disabled>
