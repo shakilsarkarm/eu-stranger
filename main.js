@@ -11,7 +11,11 @@ let matchTimer = null, heartbeatTimer = null, messagePollTimer = null;
 let messageChannel = null, chatChannel = null;
 let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
-let lastMessageAt = null, replyTarget = null, typingTimeout = null;
+let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
+
+// Duplicate message prevention sets
+const renderedMessageIds = new Set();
+const renderingMessageIds = new Set();
 
 const EMOJIS = ['❤️','😂','😍','👍','😮','😢','🔥','👏','🥰','✨'];
 
@@ -140,11 +144,21 @@ function stopTimers() {
 }
 
 async function removeChannels() {
-  if (messageChannel) await supabase.removeChannel(messageChannel);
-  if (chatChannel) await supabase.removeChannel(chatChannel);
+  const mc = messageChannel;
+  const cc = chatChannel;
 
   messageChannel = null;
   chatChannel = null;
+
+  if (mc) await supabase.removeChannel(mc);
+  if (cc) await supabase.removeChannel(cc);
+}
+
+function resetMessageTracking() {
+  lastMessageAt = null;
+  lastMessageId = null;
+  renderedMessageIds.clear();
+  renderingMessageIds.clear();
 }
 
 function setNotice(message, kind='error') {
@@ -215,6 +229,7 @@ function homeView() {
   chatEnded = false;
   stopTimers();
   removeChannels().catch(()=>{});
+  resetMessageTracking();
 
   currentView = 'home';
   chatId = null;
@@ -393,6 +408,7 @@ async function startMatching() {
 async function matchNext() {
   stopTimers();
   await removeChannels();
+  resetMessageTracking();
 
   currentView = 'matching';
   chatId = null;
@@ -498,7 +514,7 @@ async function openChat() {
   currentView = 'chat';
   chatEnded = false;
   replyTarget = null;
-  lastMessageAt = null;
+  resetMessageTracking();
 
   ensureChatEnhancementStyles();
 
@@ -636,6 +652,7 @@ async function loadMessages(initial=false) {
     .select('id,chat_id,sender_id,body,created_at,delivered_at,seen_at,reply_to')
     .eq('chat_id',chatId)
     .order('created_at',{ascending:true})
+    .order('id',{ascending:true})
     .limit(200);
 
   if (!initial && lastMessageAt) {
@@ -650,14 +667,16 @@ async function loadMessages(initial=false) {
   }
 
   for (const m of data || []) {
+    if (renderedMessageIds.has(m.id)) continue;
     await renderMessage(m);
   }
 
   if (data?.length) {
-    const newest = data[data.length-1].created_at;
+    const newest = data[data.length-1];
 
-    if (!lastMessageAt || newest > lastMessageAt) {
-      lastMessageAt = newest;
+    if (!lastMessageAt || newest.created_at > lastMessageAt) {
+      lastMessageAt = newest.created_at;
+      lastMessageId = newest.id;
     }
   }
 
@@ -672,101 +691,129 @@ async function renderMessage(m) {
   if (currentView !== 'chat' || m.chat_id !== chatId) return;
 
   const box = $('#messages');
+  if (!box) return;
 
-  if (!box || box.querySelector(`[data-message-id="${m.id}"]`)) {
+  // Prevent duplicate renders from realtime + polling race conditions
+  if (
+    renderedMessageIds.has(m.id) ||
+    renderingMessageIds.has(m.id) ||
+    box.querySelector(`[data-message-id="${m.id}"]`)
+  ) {
     return;
   }
 
-  box.querySelector('.empty-chat')?.remove();
+  renderingMessageIds.add(m.id);
 
-  let reply = '';
+  try {
+    box.querySelector('.empty-chat')?.remove();
 
-  if (m.reply_to) {
-    const {data:r} = await supabase
-      .from('messages')
-      .select('body,sender_id')
-      .eq('id',m.reply_to)
-      .eq('chat_id',chatId)
-      .maybeSingle();
+    let reply = '';
 
-    if (r) {
-      reply = `
-        <div class="quoted">
-          ${r.sender_id===user.id?'You':'Stranger'}:
-          ${esc(r.body)}
-        </div>
-      `;
-    }
-  }
+    if (m.reply_to) {
+      const {data:r} = await supabase
+        .from('messages')
+        .select('body,sender_id')
+        .eq('id',m.reply_to)
+        .eq('chat_id',chatId)
+        .maybeSingle();
 
-  const mine = m.sender_id === user.id;
-
-  const {data:reactions} = await supabase
-    .from('message_reactions')
-    .select('user_id,emoji')
-    .eq('message_id',m.id);
-
-  const el = document.createElement('article');
-
-  el.className = `message-row ${mine?'mine':'theirs'}`;
-  el.dataset.messageId = m.id;
-
-  el.innerHTML = `
-    <div class="bubble ${mine?'mine':'theirs'}">
-      ${reply}
-
-      <div class="bubble-body">${esc(m.body)}</div>
-
-      <div class="bubble-meta">
-        <time>${time(m.created_at)}</time>
-
-        ${mine
-          ? `<span class="receipt" data-receipt="${m.id}">
-               ${receipt(m)}
-             </span>`
-          : ''
-        }
-      </div>
-
-      ${renderReactions(reactions||[],m.id)}
-
-      <div class="message-tools">
-        <button type="button" data-reply="${m.id}">↩ Reply</button>
-        <button type="button" data-react="${m.id}">☺ React</button>
-        <button type="button" data-copy="${m.id}">Copy</button>
-      </div>
-    </div>
-  `;
-
-  box.append(el);
-
-  el.querySelector('[data-reply]')
-    ?.addEventListener('click',()=>setReply(m));
-
-  el.querySelector('[data-react]')
-    ?.addEventListener('click',()=>showReactions(m.id));
-
-  el.querySelector('[data-copy]')
-    ?.addEventListener('click',async()=>{
-      try {
-        await navigator.clipboard.writeText(m.body);
-        setNotice('Message copied','success');
-      } catch {
-        setNotice('Copy is not available in this browser.');
+      if (r) {
+        reply = `
+          <div class="quoted">
+            ${r.sender_id===user.id?'You':'Stranger'}:
+            ${esc(r.body)}
+          </div>
+        `;
       }
+    }
+
+    const mine = m.sender_id === user.id;
+
+    const {data:reactions} = await supabase
+      .from('message_reactions')
+      .select('user_id,emoji')
+      .eq('message_id',m.id);
+
+    // Re-check right before appending in case view changed during await
+    if (
+      currentView !== 'chat' ||
+      m.chat_id !== chatId ||
+      renderedMessageIds.has(m.id) ||
+      box.querySelector(`[data-message-id="${m.id}"]`)
+    ) {
+      return;
+    }
+
+    const el = document.createElement('article');
+
+    el.className = `message-row ${mine?'mine':'theirs'}`;
+    el.dataset.messageId = m.id;
+
+    el.innerHTML = `
+      <div class="bubble ${mine?'mine':'theirs'}">
+        ${reply}
+
+        <div class="bubble-body">${esc(m.body)}</div>
+
+        <div class="bubble-meta">
+          <time>${time(m.created_at)}</time>
+
+          ${mine
+            ? `<span class="receipt" data-receipt="${m.id}">
+                 ${receipt(m)}
+               </span>`
+            : ''
+          }
+        </div>
+
+        ${renderReactions(reactions||[],m.id)}
+
+        <div class="message-tools">
+          <button type="button" data-reply="${m.id}">↩ Reply</button>
+          <button type="button" data-react="${m.id}">☺ React</button>
+          <button type="button" data-copy="${m.id}">Copy</button>
+        </div>
+      </div>
+    `;
+
+    box.append(el);
+    renderedMessageIds.add(m.id);
+
+    if (!lastMessageAt || m.created_at > lastMessageAt) {
+      lastMessageAt = m.created_at;
+      lastMessageId = m.id;
+    }
+
+    el.querySelector('[data-reply]')
+      ?.addEventListener('click',()=>setReply(m));
+
+    el.querySelector('[data-react]')
+      ?.addEventListener('click',()=>showReactions(m.id));
+
+    el.querySelector('[data-copy]')
+      ?.addEventListener('click',async()=>{
+        try {
+          await navigator.clipboard.writeText(m.body);
+          setNotice('Message copied','success');
+        } catch {
+          setNotice('Copy is not available in this browser.');
+        }
+      });
+
+    el.querySelectorAll('[data-reaction]').forEach(b=>{
+      b.addEventListener('click',()=>toggleReaction(m.id,b.dataset.reaction));
     });
 
-  el.querySelectorAll('[data-reaction]').forEach(b=>{
-    b.addEventListener('click',()=>toggleReaction(m.id,b.dataset.reaction));
-  });
+    if (!mine) {
+      await supabase.rpc('mark_chat_message_delivered',{
+        p_message_id:m.id
+      });
+    }
 
-  if (!mine) {
-    await supabase.rpc('mark_chat_message_delivered',{
-      p_message_id:m.id
-    });
+    scrollMessages();
+  } finally {
+    renderingMessageIds.delete(m.id);
   }
-
-  scrollMessages();
 }
 
 function receipt(m) {
@@ -1100,8 +1147,6 @@ document.addEventListener('visibilitychange',()=>{
 /* CUSTOM NEXT CONFIRMATION */
 
 function confirmNext() {
-
-  // Stranger already left: no confirmation needed.
   if (chatEnded) {
     nextStranger();
     return;
@@ -1207,6 +1252,7 @@ async function leaveChat(continueMatching=false) {
   }
 
   await removeChannels();
+  resetMessageTracking();
 
   chatId=null;
   chatEnded=false;
