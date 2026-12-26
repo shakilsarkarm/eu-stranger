@@ -237,7 +237,6 @@ async function recordAbuseAndMaybeBan() {
   let serverCount = nextLocal;
   let autoBanned = nextLocal >= MAX_ABUSE_WARNINGS;
   let banUntil = autoBanned ? Date.now() + BAN_DURATION_MS : null;
-
   try {
     const { data, error } = await supabase.rpc('record_auto_abuse_warning', { p_user_id: user.id });
     if (!error && data?.[0]) {
@@ -246,7 +245,6 @@ async function recordAbuseAndMaybeBan() {
       banUntil = data[0].banned_until ? new Date(data[0].banned_until).getTime() : banUntil;
     }
   } catch (_) {}
-
   localStorage.setItem(ABUSE_WARN_KEY(user?.id), JSON.stringify({ count: serverCount, banUntil }));
   return { count: serverCount, bannedNow: autoBanned };
 }
@@ -290,26 +288,6 @@ async function removeChatChannels() { const mc = messageChannel, cc = chatChanne
 function resetMessageTracking() { closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); lastMessageAt = null; renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); }
 function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
 
-// Event delegation: Next / Leave / EU Logo / Theme সবসময় কাজ করবে
-app.addEventListener('click', (e) => {
-  if (e.target.closest('#brandHome')) {
-    e.preventDefault();
-    if (currentView === 'chat') leaveChat(false);
-    else homeView();
-    return;
-  }
-  if (e.target.closest('#themeBtn')) {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('eu-theme', next);
-    document.documentElement.dataset.theme = next;
-    return;
-  }
-  const infoLink = e.target.closest('[data-info]');
-  if (infoLink) { e.preventDefault(); showInfo(infoLink.dataset.info); return; }
-  if (e.target.closest('#nextBtn')) { confirmNext(e); return; }
-  if (e.target.closest('#leaveBtn')) { confirmLeave(e); return; }
-});
-
 document.addEventListener('click', (e) => {
   if (activeReactionBar && !e.target.closest('.eu-quick-reactions, .eu-react-corner')) closeReactionBar();
   const picker = $('#emojiPicker');
@@ -345,6 +323,9 @@ function shell(content) {
     </main>
   `;
   document.documentElement.dataset.theme = localStorage.getItem('eu-theme') || 'light';
+  $('#brandHome')?.addEventListener('click', (e) => { e.preventDefault(); currentView === 'chat' ? leaveChat(false) : homeView(); });
+  $('#themeBtn')?.addEventListener('click', () => { const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('eu-theme', next); document.documentElement.dataset.theme = next; });
+  document.querySelectorAll('[data-info]').forEach((a) => a.addEventListener('click', (e) => { e.preventDefault(); showInfo(a.dataset.info); }));
 }
 
 function homeView() {
@@ -352,10 +333,7 @@ function homeView() {
   stopTimers(); removeChatChannels().catch(() => {}); resetMessageTracking();
   currentView = 'home'; chatId = null; replyTarget = null;
   shell(`<section class="hero-card"><div class="hero-art"><span>💬</span><i>✨</i><b>💗</b></div><p class="eyebrow">A LITTLE CHAT, A NEW CONNECTION</p><h1>Someone new is just a hello away.</h1><p class="subhead">Meet a random stranger. Share a smile. Keep it kind.</p><div class="feature-pills"><span>💜 Anonymous</span><span>🌸 Text only</span><span>🫧 Temporary chats</span></div><button class="start-btn" id="startBtn">Start chatting <span>→</span></button><p class="privacy-note">Never share passwords, phone numbers, addresses or personal contact details.</p></section>`);
-  $('#startBtn').addEventListener('click', () => {
-    if (hasAcceptedRules()) startMatching(true);
-    else rulesView();
-  });
+  $('#startBtn').addEventListener('click', () => hasAcceptedRules() ? startMatching(true) : rulesView());
 }
 
 function rulesView() {
@@ -373,24 +351,19 @@ async function connect() {
   if (sessionError) throw sessionError;
   if (session?.user) user = session.user;
   else { const { data, error } = await supabase.auth.signInAnonymously(); if (error) throw error; user = data.user; }
-  const { error } = await supabase.rpc('ensure_eu_profile');
-  if (error) throw error;
+  await supabase.rpc('ensure_eu_profile').catch(() => {});
+  await supabase.rpc('eu_heartbeat').catch(() => {});
 
-  const { data: profile, error: profileError } = await supabase.from('profiles').select('is_banned,is_blocked,is_permanent_banned,banned_until').eq('user_id', user.id).maybeSingle();
-  if (profileError) throw profileError;
-
-  if (!profile?.is_banned && !profile?.is_permanent_banned && !profile?.is_blocked) {
-    localStorage.removeItem(ABUSE_WARN_KEY(user.id));
-  }
+  const { data: profile } = await supabase.from('profiles').select('is_banned,is_blocked,is_permanent_banned,banned_until').eq('user_id', user.id).maybeSingle();
+  if (!profile?.is_banned && !profile?.is_permanent_banned && !profile?.is_blocked) localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   if (profile?.is_permanent_banned) throw new Error('This account is permanently banned.');
   if (profile?.is_blocked) throw new Error('This account is blocked by admin.');
   if (profile?.banned_until && new Date(profile.banned_until).getTime() <= Date.now()) {
-    await supabase.from('profiles').update({ is_banned: false, ban_type: 'none', banned_until: null, warning_count: 0 }).eq('user_id', user.id);
+    await supabase.from('profiles').update({ is_banned: false, ban_type: 'none', banned_until: null, warning_count: 0 }).eq('user_id', user.id).catch(() => {});
     localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   } else if (profile?.is_banned) {
     throw new Error(`This account is temporarily banned.${profile?.banned_until ? ` Remaining: ${formatBanRemaining(profile.banned_until)}.` : ''}`);
   }
-
   const localBan = getLocalAbuseWarnings();
   if (localBan.banUntil) throw new Error(`This account is temporarily banned. Remaining: ${formatBanRemaining(localBan.banUntil)}.`);
   await joinSitePresence();
@@ -447,6 +420,8 @@ async function openChat() {
   currentView = 'chat'; chatEnded = false; leavingBusy = false; matchingBusy = false; replyTarget = null; resetMessageTracking();
   const activeRoomId = chatId;
   shell(`<section class="chat-shell"><div class="chat-head"><div class="stranger-avatar">👤</div><div class="chat-person"><strong>EU Stranger</strong><div class="status"><i class="live-dot"></i><span id="connectionStatus">${activeMemberCount} active members</span></div></div><button class="more-btn" id="chatMenuBtn" aria-label="Chat options">•••</button></div><div class="chat-intro">You are connected! Say hello 💜</div><div class="messages" id="messages"><div class="empty-chat">Your conversation starts here ✨</div></div><div class="typing-line" id="typingLine"></div><div class="eu-chat-ended" id="chatEndedNotice" hidden>Stranger left the conversation.</div><div class="reply-preview" id="replyPreview" hidden></div><div class="chat-notice" id="chatNotice" role="status"></div><form class="composer" id="composer"><button type="button" class="emoji-open" id="emojiBtn" aria-label="Choose emoji">☺</button><input id="messageInput" maxlength="1000" autocomplete="off" placeholder="Write a message…" aria-label="Message"><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message">➤</button></form><div class="composer-bottom"><button id="nextBtn" type="button" class="next-btn">⟳ Next stranger</button><button id="leaveBtn" type="button" class="leave-btn">Leave chat</button></div><div class="emoji-picker eu-emoji-picker" id="emojiPicker" hidden></div></section>`);
+  $('#nextBtn').addEventListener('click', confirmNext);
+  $('#leaveBtn').addEventListener('click', confirmLeave);
   $('#chatMenuBtn').addEventListener('click', showChatMenu);
   $('#composer').addEventListener('submit', sendMessage);
   $('#emojiBtn').addEventListener('click', toggleEmojiPicker);
@@ -465,8 +440,7 @@ async function openChat() {
     if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
     await loadMessages(false);
     const { data: activeMembers } = await supabase.from('chat_members').select('user_id,active').eq('chat_id', activeRoomId).eq('active', true);
-    if (!(activeMembers || []).some((m) => m.user_id === user.id)) { strangerLeft(); return; }
-    if ((activeMembers || []).length < 2) { strangerLeft(); }
+    if (!(activeMembers || []).some((m) => m.user_id === user.id) || (activeMembers || []).length < 2) strangerLeft();
   }, 2500);
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
@@ -615,8 +589,8 @@ async function markIncomingSeen() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && currentView === 'chat') { loadMessages(false); markIncomingSeen(); } });
 
 function confirmNext(e) {
+  e?.preventDefault();
   e?.stopPropagation();
-  if (leavingBusy) return;
   if (chatEnded) { resetNextConfirm(); leaveChat(true); return; }
   const btn = $('#nextBtn'); if (!btn) return;
   if (!nextConfirmArmed) {
@@ -630,8 +604,8 @@ function confirmNext(e) {
 }
 
 function confirmLeave(e) {
+  e?.preventDefault();
   e?.stopPropagation();
-  if (leavingBusy) return;
   const btn = $('#leaveBtn'); if (!btn) return;
   if (!leaveConfirmArmed) {
     resetNextConfirm();
@@ -644,25 +618,22 @@ function confirmLeave(e) {
 }
 
 async function leaveChat(continueMatching = false) {
-  if (leavingBusy) return;
-  leavingBusy = true;
   const oldId = chatId;
   stopTimers();
-  try {
-    if (oldId && supabase) {
-      await Promise.race([
-        supabase.rpc('leave_chat', { p_chat_id: oldId }).catch(() => {}),
-        new Promise((r) => setTimeout(r, 1500))
-      ]);
-    }
-    await removeChatChannels();
-    resetMessageTracking();
-    chatId = null; chatEnded = false; replyTarget = null;
-    if (continueMatching) await matchNext();
-    else homeView();
-  } finally {
-    leavingBusy = false;
+  leavingBusy = false;
+  matchingBusy = false;
+  chatEnded = false;
+  chatId = null;
+  replyTarget = null;
+  resetMessageTracking();
+  removeChatChannels().catch(() => {});
+
+  if (oldId && supabase) {
+    supabase.rpc('leave_chat', { p_chat_id: oldId }).catch(() => {});
   }
+
+  if (continueMatching) await matchNext();
+  else homeView();
 }
 
 function showChatMenu() {
@@ -739,13 +710,13 @@ async function renderAdminDashboard(activeTab = 'reports') {
   const dayBeforeCount = statMap[dDayBefore] || 0;
   const pendingReports = reports.filter((r) => (r.status || 'pending') === 'pending').length;
 
-  app.innerHTML = `<div class="eu-adm-wrap"><div class="eu-adm-shell"><header class="eu-adm-top"><div><h1 class="eu-adm-title">EU Stranger · Moderation Studio</h1><p class="eu-adm-sub">Manual reports only · Active users only · Minute bans & debug controls</p></div><div class="eu-actions"><button class="eu-btn" id="admRefresh">Refresh</button><button class="eu-btn danger" id="admLogout">Sign out</button></div></header><section class="eu-adm-grid"><div class="eu-kpi"><span>Active Today (${esc(dToday)})</span><strong>${todayCount}</strong></div><div class="eu-kpi"><span>Active Yesterday (${esc(dYesterday)})</span><strong>${yesterdayCount}</strong></div><div class="eu-kpi"><span>Day Before (${esc(dDayBefore)})</span><strong>${dayBeforeCount}</strong></div><div class="eu-kpi"><span>Manual Pending Reports</span><strong>${pendingReports}</strong></div></section><section class="eu-panel"><div class="eu-panel-head"><div class="eu-tabs"><button class="eu-tab ${activeTab === 'reports' ? 'active' : ''}" data-tab="reports">Manual Reports (${reports.length})</button><button class="eu-tab ${activeTab === 'users' ? 'active' : ''}" data-tab="users">Active Users (${profiles.length})</button></div><div class="eu-actions"><button class="eu-btn" id="toggleDebugFilter">${activeTab === 'reports' ? (adminIncludeResolved ? 'Hide Solved' : 'Debug: Show Solved') : (adminIncludeInactive ? 'Active Only' : 'Debug: Show All')}</button><span id="admStatusMsg" style="font-size:12.5px;color:#6ee7b7;"></span></div></div><div id="admTabBody"></div></section></div></div>`;
+  app.innerHTML = `<div class="eu-adm-wrap"><div class="eu-adm-shell"><header class="eu-adm-top"><div><h1 class="eu-adm-title">EU Stranger · Moderation Studio</h1><p class="eu-adm-sub">Manual reports only · Live active users only · Minute bans & unban</p></div><div class="eu-actions"><button class="eu-btn" id="admRefresh">Refresh</button><button class="eu-btn danger" id="admLogout">Sign out</button></div></header><section class="eu-adm-grid"><div class="eu-kpi"><span>Active Today (${esc(dToday)})</span><strong>${todayCount}</strong></div><div class="eu-kpi"><span>Active Yesterday (${esc(dYesterday)})</span><strong>${yesterdayCount}</strong></div><div class="eu-kpi"><span>Day Before (${esc(dDayBefore)})</span><strong>${dayBeforeCount}</strong></div><div class="eu-kpi"><span>Manual Reports</span><strong>${pendingReports}</strong></div></section><section class="eu-panel"><div class="eu-panel-head"><div class="eu-tabs"><button class="eu-tab ${activeTab === 'reports' ? 'active' : ''}" data-tab="reports">Manual Reports (${reports.length})</button><button class="eu-tab ${activeTab === 'users' ? 'active' : ''}" data-tab="users">Active Users (${profiles.length})</button></div><div class="eu-actions"><button class="eu-btn" id="toggleDebugFilter">${activeTab === 'reports' ? (adminIncludeResolved ? 'Hide Solved' : 'Show Solved') : (adminIncludeInactive ? 'Active Only' : 'Show All')}</button><span id="admStatusMsg" style="font-size:12.5px;color:#6ee7b7;"></span></div></div><div id="admTabBody"></div></section></div></div>`;
 
   const body = $('#admTabBody');
   const setAdmMsg = (msg, bad = false) => { const el = $('#admStatusMsg'); if (el) { el.style.color = bad ? '#fda4af' : '#6ee7b7'; el.textContent = msg; } };
 
   if (activeTab === 'reports') {
-    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Reason</th><th>Status</th><th>Note</th><th>Review</th></tr></thead><tbody>${reports.map((r) => `<tr><td><code>${esc(String(r.reported_user_id || '').slice(0, 10))}</code></td><td>${esc(r.reason || '')}</td><td><span class="eu-badge ${(r.status || 'pending') === 'pending' ? 'b-warn' : 'b-ok'}">${esc(r.status || 'pending')}</span></td><td><input class="eu-input" data-rnote="${esc(r.id)}" value="${esc(r.admin_note || '')}" placeholder="Review note..."></td><td class="eu-actions"><button class="eu-btn ok" data-rev="${esc(r.id)}" data-st="reviewed">Reviewed</button><button class="eu-btn primary" data-rev="${esc(r.id)}" data-st="action_taken">Action Taken</button></td></tr>`).join('') || '<tr><td colspan="5">No manual reports found.</td></tr>'}</tbody></table></div>`;
+    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Reason</th><th>Status</th><th>Note</th><th>Review</th></tr></thead><tbody>${reports.map((r) => `<tr><td><code>${esc(String(r.reported_user_id || ''))}</code></td><td>${esc(r.reason || '')}</td><td><span class="eu-badge ${(r.status || 'pending') === 'pending' ? 'b-warn' : 'b-ok'}">${esc(r.status || 'pending')}</span></td><td><input class="eu-input" data-rnote="${esc(r.id)}" value="${esc(r.admin_note || '')}" placeholder="Review note..."></td><td class="eu-actions"><button class="eu-btn ok" data-rev="${esc(r.id)}" data-st="reviewed">Reviewed</button><button class="eu-btn primary" data-rev="${esc(r.id)}" data-st="action_taken">Action Taken</button></td></tr>`).join('') || '<tr><td colspan="5">No manual reports found.</td></tr>'}</tbody></table></div>`;
     body.querySelectorAll('[data-rev]').forEach((btn) => btn.addEventListener('click', async () => {
       const id = btn.dataset.rev, status = btn.dataset.st, note = body.querySelector(`[data-rnote="${id}"]`)?.value.trim() || '';
       const { error } = await client.rpc('admin_review_report', { p_report_id: id, p_status: status, p_note: note });
@@ -754,17 +725,17 @@ async function renderAdminDashboard(activeTab = 'reports') {
       renderAdminDashboard('reports');
     }));
   } else {
-    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Warns (5=Ban)</th><th>State</th><th>Minute Ban & Debug</th></tr></thead><tbody>${profiles.map((p) => {
+    body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User ID</th><th>Warns</th><th>State</th><th>Ban (Min) & Actions</th></tr></thead><tbody>${profiles.map((p) => {
       const badgeClass = p.is_permanent_banned ? 'b-bad' : (p.is_banned || p.is_blocked ? 'b-warn' : 'b-ok');
       const stateText = p.is_permanent_banned ? 'PERMANENT BAN' : (p.is_banned ? `TEMP (${formatBanRemaining(p.banned_until)})` : (p.is_blocked ? 'BLOCKED' : 'ACTIVE'));
-      return `<tr><td><code>${esc(String(p.user_id || '').slice(0, 10))}</code></td><td>${Number(p.warning_count || 0)}/5</td><td><span class="eu-badge ${badgeClass}">${esc(stateText)}</span></td><td class="eu-actions"><input type="number" min="1" max="525600" value="60" class="eu-input" style="width:82px;" data-minutes="${esc(p.user_id)}" title="Minutes"><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="temp_minutes">Ban (Min)</button><button class="eu-btn danger" data-uid="${esc(p.user_id)}" data-act="permanent">Perm Ban</button><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="block">Block</button><button class="eu-btn ok" data-uid="${esc(p.user_id)}" data-act="unban">Unban / Debug Reset</button></td></tr>`;
+      return `<tr><td><code>${esc(String(p.user_id || ''))}</code></td><td>${Number(p.warning_count || 0)}/5</td><td><span class="eu-badge ${badgeClass}">${esc(stateText)}</span></td><td class="eu-actions"><input type="number" min="1" max="525600" value="60" class="eu-input" style="width:82px;" data-minutes="${esc(p.user_id)}" title="Minutes"><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="temp_minutes">Ban (Min)</button><button class="eu-btn danger" data-uid="${esc(p.user_id)}" data-act="permanent">Perm Ban</button><button class="eu-btn" data-uid="${esc(p.user_id)}" data-act="block">Block</button><button class="eu-btn ok" data-uid="${esc(p.user_id)}" data-act="unban">Unban</button></td></tr>`;
     }).join('') || '<tr><td colspan="4">No active users found.</td></tr>'}</tbody></table></div>`;
     body.querySelectorAll('[data-uid][data-act]').forEach((btn) => btn.addEventListener('click', async () => {
       const uid = btn.dataset.uid, act = btn.dataset.act;
       const mins = Math.max(1, Number(body.querySelector(`[data-minutes="${uid}"]`)?.value || 60));
       const { error } = await client.rpc('admin_set_user_ban', { p_user_id: uid, p_action: act, p_minutes: mins });
       if (error) return setAdmMsg(error.message, true);
-      setAdmMsg(act === 'unban' ? 'User unbanned & warnings reset.' : `Action applied (${act}).`);
+      setAdmMsg(act === 'unban' ? 'User unbanned.' : `Action applied (${act}).`);
       renderAdminDashboard('users');
     }));
   }
