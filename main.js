@@ -822,7 +822,6 @@ function rulesView() {
       </button>
 
       <div class="rules-card">
-        ${rule('18+ ONLY','You must be 18 or older.')}
         ${rule('BE KIND','No harassment, threats, bullying or hate.')}
         ${rule('STAY PRIVATE','No phone numbers, links or social accounts.')}
         ${rule('TEXT ONLY','No photos, videos, files or voice messages.')}
