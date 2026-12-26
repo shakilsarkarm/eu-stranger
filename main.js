@@ -13,13 +13,36 @@ let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
 let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
 let activeReactionBar = null;
+let activeReactionTray = null;
 
 // Duplicate message prevention sets
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 
-const EMOJIS = ['❤️','😂','😍','👍','😮','😢','🔥','👏','🥰','✨'];
-const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🙏','🎉'];
+// Matches backend allowlist to avoid "Unsupported reaction"
+const ALLOWED_REACTIONS = ['❤️','😂','😍','👍','😮','😢','🔥','👏','🥰','✨'];
+const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
+
+const WHATSAPP_EMOJI_GROUPS = [
+  {
+    label: 'Reactions & Love',
+    items: ['❤️','🩷','💜','💙','💚','💛','🧡','🖤','🤍','💔','💕','💖','💗','💘','💝','😍','🥰','😘','🤩','🔥','✨','💯','🎉','🥳','👏','🙌','👍','👎','👌','✌️','🤞','🤝','🙏']
+  },
+  {
+    label: 'Smileys',
+    items: ['😀','😃','😄','😁','😆','😅','🤣','😂','🙂','😉','😊','😇','😋','😜','🤪','🤨','🧐','🤓','😎','🤗','🤭','🤫','🤔','😐','😑','😶','🙄','😏','😒','😔','😪','🤤','😴']
+  },
+  {
+    label: 'Moods',
+    items: ['😷','🤒','🤕','🤢','🤮','🥵','🥶','🥴','😵','🤯','🤠','🥺','😢','😭','😤','😠','😡','🤬','😈','💀','💩','🤡','👻','👽','🤖']
+  },
+  {
+    label: 'Fun & Extras',
+    items: ['🎈','🎁','🎊','🏆','⚽','🏀','🎮','🎵','🎶','🍕','🍔','🍟','☕','🧋','🍺','🌸','🌹','🌺','🌙','⭐','☀️','🌈','⚡','💎']
+  }
+];
+
+const EMOJIS = WHATSAPP_EMOJI_GROUPS.flatMap(g => g.items);
 
 const esc = (s='') => String(s).replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -156,6 +179,82 @@ function ensureChatEnhancementStyles() {
       font-weight:700;
     }
 
+    .eu-wa-tray-backdrop {
+      position:fixed;
+      inset:0;
+      z-index:9999;
+      display:flex;
+      align-items:flex-end;
+      justify-content:center;
+      background:rgba(12,10,24,.45);
+    }
+
+    .eu-wa-tray {
+      width:min(100%, 520px);
+      max-height:62vh;
+      display:flex;
+      flex-direction:column;
+      border-radius:22px 22px 0 0;
+      background:var(--card-bg, #22262c);
+      color:var(--text, #fff);
+      box-shadow:0 -12px 40px rgba(0,0,0,.35);
+      overflow:hidden;
+    }
+
+    .eu-wa-tray-head {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      padding:12px 16px;
+      border-bottom:1px solid rgba(255,255,255,.1);
+      font-size:14px;
+      font-weight:600;
+    }
+
+    .eu-wa-tray-close {
+      border:0;
+      background:rgba(255,255,255,.12);
+      color:inherit;
+      width:30px;
+      height:30px;
+      border-radius:999px;
+      font-size:18px;
+      cursor:pointer;
+    }
+
+    .eu-wa-tray-scroll {
+      padding:10px 14px 18px;
+      overflow-y:auto;
+    }
+
+    .eu-wa-group-title {
+      font-size:12px;
+      opacity:.72;
+      margin:10px 4px 6px;
+    }
+
+    .eu-wa-grid {
+      display:grid;
+      grid-template-columns:repeat(7, minmax(0, 1fr));
+      gap:4px;
+    }
+
+    .eu-wa-grid button {
+      height:40px;
+      border:0;
+      border-radius:10px;
+      background:transparent;
+      color:inherit;
+      font-size:24px;
+      cursor:pointer;
+      transition:transform .1s ease, background .1s ease;
+    }
+
+    .eu-wa-grid button:hover {
+      background:rgba(255,255,255,.12);
+      transform:scale(1.12);
+    }
+
     .message-tools {
       display:none !important;
     }
@@ -240,6 +339,13 @@ function closeReactionBar() {
   }
 }
 
+function closeReactionTray() {
+  if (activeReactionTray) {
+    activeReactionTray.remove();
+    activeReactionTray = null;
+  }
+}
+
 document.addEventListener('click', e => {
   if (!activeReactionBar) return;
   if (
@@ -250,7 +356,10 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') closeReactionBar();
+  if (e.key === 'Escape') {
+    closeReactionBar();
+    closeReactionTray();
+  }
 });
 
 function stopTimers() {
@@ -276,6 +385,7 @@ async function removeChannels() {
 
 function resetMessageTracking() {
   closeReactionBar();
+  closeReactionTray();
   lastMessageAt = null;
   lastMessageId = null;
   renderedMessageIds.clear();
@@ -283,7 +393,7 @@ function resetMessageTracking() {
 }
 
 function setNotice(message, kind='error') {
-  const el = $('#chatNotice') || $('#pageNotice');
+  const el = $('#chatNotice') \vert{}\vert{} $('#pageNotice');
 
   if (el) {
     el.textContent = message || '';
@@ -1142,6 +1252,49 @@ async function refreshReactions(id) {
   });
 }
 
+function openWhatsAppReactionTray(messageId) {
+  closeReactionTray();
+  ensureChatEnhancementStyles();
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'eu-wa-tray-backdrop';
+  backdrop.innerHTML = `
+    <div class="eu-wa-tray" role="dialog" aria-label="Choose reaction">
+      <div class="eu-wa-tray-head">
+        <span>Reactions</span>
+        <button type="button" class="eu-wa-tray-close" aria-label="Close">×</button>
+      </div>
+      <div class="eu-wa-tray-scroll">
+        ${WHATSAPP_EMOJI_GROUPS.map(group => `
+          <div class="eu-wa-group-title">${esc(group.label)}</div>
+          <div class="eu-wa-grid">
+            ${group.items.map(emoji =>
+              `<button type="button" data-tray-emoji="${esc(emoji)}">${esc(emoji)}</button>`
+            ).join('')}
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+
+  document.body.append(backdrop);
+  activeReactionTray = backdrop;
+
+  backdrop.addEventListener('click', e => {
+    if (e.target === backdrop) closeReactionTray();
+  });
+
+  backdrop.querySelector('.eu-wa-tray-close')?.addEventListener('click', closeReactionTray);
+
+  backdrop.querySelectorAll('[data-tray-emoji]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const emoji = btn.dataset.trayEmoji;
+      closeReactionTray();
+      await toggleReaction(messageId, emoji);
+    });
+  });
+}
+
 function showReactions(id, anchorEl) {
   const existingForSame = activeReactionBar?.dataset.messageId === String(id);
   closeReactionBar();
@@ -1188,10 +1341,7 @@ function showReactions(id, anchorEl) {
 
   bar.querySelector('[data-more-emoji]')?.addEventListener('click', () => {
     closeReactionBar();
-    const picker = $('#emojiPicker');
-    if (!picker) return;
-    picker.hidden = false;
-    picker.dataset.reactMessageId = String(id);
+    openWhatsAppReactionTray(id);
   });
 }
 
@@ -1202,8 +1352,13 @@ async function toggleReaction(id,emoji) {
   });
 
   if(error) {
-    setNotice(error.message);
+    if (String(error.message || '').toLowerCase().includes('unsupported')) {
+      setNotice('Ei emoji-ta backend-e allow kora nei (SQL-e allowlist update koro).');
+    } else {
+      setNotice(error.message);
+    }
   } else {
+    setNotice('','success');
     await refreshReactions(id);
   }
 }
@@ -1499,6 +1654,7 @@ function showChatMenu() {
     reportUser();
   }
 }
+
 async function reportUser() {
   const reason=prompt('Why are you reporting this stranger?');
 
