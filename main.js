@@ -459,32 +459,20 @@ async function openChat() {
   await loadMessages(true);
   await subscribeChat();
 
-  let emptyPartnerChecks = 0;
   messagePollTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
     await loadMessages(false);
 
-    const { data: chatRow } = await supabase.from('chats').select('status').eq('id', activeRoomId).maybeSingle();
-    if (chatRow?.status === 'ended') {
+    const { data: chatRow, error: chatErr } = await supabase
+      .from('chats')
+      .select('status')
+      .eq('id', activeRoomId)
+      .maybeSingle();
+
+    if (!chatErr && chatRow?.status === 'ended') {
       strangerLeft();
-      return;
     }
-
-    const { data: activeMembers, error: memErr } = await supabase
-      .from('chat_members')
-      .select('user_id,active')
-      .eq('chat_id', activeRoomId)
-      .eq('active', true);
-
-    if (memErr) return;
-    const hasPartner = (activeMembers || []).some((m) => m.user_id !== user.id);
-    if (!hasPartner) {
-      emptyPartnerChecks += 1;
-      if (emptyPartnerChecks >= 3) strangerLeft();
-    } else {
-      emptyPartnerChecks = 0;
-    }
-  }, 3000);
+  }, 3500);
 
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
