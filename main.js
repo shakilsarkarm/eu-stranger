@@ -393,7 +393,7 @@ function resetMessageTracking() {
 }
 
 function setNotice(message, kind='error') {
-  const el = $('#chatNotice') \vert{}\vert{} $('#pageNotice');
+  const el = $('#chatNotice') || $('#pageNotice');
 
   if (el) {
     el.textContent = message || '';
@@ -1574,7 +1574,7 @@ function confirmNext() {
     </div>
   `;
 
-  document.body.append(overlay);
+document.body.append(overlay);
 
   const close=()=>overlay.remove();
 
