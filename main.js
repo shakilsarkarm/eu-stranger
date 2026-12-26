@@ -430,9 +430,16 @@ async function matchNext() {
 }
 
 async function openChat() {
-  currentView = 'chat'; chatEnded = false; leavingBusy = false; matchingBusy = false; replyTarget = null; resetMessageTracking();
+  currentView = 'chat';
+  chatEnded = false;
+  leavingBusy = false;
+  matchingBusy = false;
+  replyTarget = null;
+  resetMessageTracking();
+
   const activeRoomId = chatId;
   shell(`<section class="chat-shell"><div class="chat-head"><div class="stranger-avatar">👤</div><div class="chat-person"><strong>EU Stranger</strong><div class="status"><i class="live-dot"></i><span id="connectionStatus">${activeMemberCount} active members</span></div></div><button class="more-btn" id="chatMenuBtn" aria-label="Chat options">•••</button></div><div class="chat-intro">You are connected! Say hello 💜</div><div class="messages" id="messages"><div class="empty-chat">Your conversation starts here ✨</div></div><div class="typing-line" id="typingLine"></div><div class="eu-chat-ended" id="chatEndedNotice" hidden>Stranger left the conversation.</div><div class="reply-preview" id="replyPreview" hidden></div><div class="chat-notice" id="chatNotice" role="status"></div><form class="composer" id="composer"><button type="button" class="emoji-open" id="emojiBtn" aria-label="Choose emoji">☺</button><input id="messageInput" maxlength="1000" autocomplete="off" placeholder="Write a message…" aria-label="Message"><button class="send-btn" id="sendBtn" type="submit" aria-label="Send message">➤</button></form><div class="composer-bottom"><button id="nextBtn" type="button" class="next-btn">⟳ Next stranger</button><button id="leaveBtn" type="button" class="leave-btn">Leave chat</button></div><div class="emoji-picker eu-emoji-picker" id="emojiPicker" hidden></div></section>`);
+
   $('#nextBtn').addEventListener('click', confirmNext);
   $('#leaveBtn').addEventListener('click', confirmLeave);
   $('#chatMenuBtn').addEventListener('click', showChatMenu);
@@ -442,19 +449,43 @@ async function openChat() {
   if (picker) { picker.dataset.tabIndex = '0'; picker.innerHTML = buildEmojiPickerHtml(0); bindEmojiPickerEvents(); }
   $('#messageInput').addEventListener('input', sendTyping);
 
-  const { data: members, error: memberError } = await supabase.from('chat_members').select('user_id,active,chat_id').eq('chat_id', activeRoomId).eq('active', true);
-  const mine = (members || []).find((m) => m.user_id === user.id);
-  if (memberError || !mine) { strangerLeft('This chat is no longer active.'); return; }
+  const { data: room } = await supabase.from('chats').select('id,status').eq('id', activeRoomId).maybeSingle();
+  if (room?.status === 'ended') {
+    strangerLeft('This chat already ended.');
+    return;
+  }
 
   await joinSitePresence();
   await loadMessages(true);
   await subscribeChat();
+
+  let emptyPartnerChecks = 0;
   messagePollTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId || chatEnded) return;
     await loadMessages(false);
-    const { data: activeMembers } = await supabase.from('chat_members').select('user_id,active').eq('chat_id', activeRoomId).eq('active', true);
-    if (!(activeMembers || []).some((m) => m.user_id === user.id) || (activeMembers || []).length < 2) strangerLeft();
-  }, 2500);
+
+    const { data: chatRow } = await supabase.from('chats').select('status').eq('id', activeRoomId).maybeSingle();
+    if (chatRow?.status === 'ended') {
+      strangerLeft();
+      return;
+    }
+
+    const { data: activeMembers, error: memErr } = await supabase
+      .from('chat_members')
+      .select('user_id,active')
+      .eq('chat_id', activeRoomId)
+      .eq('active', true);
+
+    if (memErr) return;
+    const hasPartner = (activeMembers || []).some((m) => m.user_id !== user.id);
+    if (!hasPartner) {
+      emptyPartnerChecks += 1;
+      if (emptyPartnerChecks >= 3) strangerLeft();
+    } else {
+      emptyPartnerChecks = 0;
+    }
+  }, 3000);
+
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
     await safeRpc(supabase, 'eu_heartbeat');
@@ -510,16 +541,42 @@ function renderReactions(rows, id) {
 }
 
 async function subscribeChat() {
-  await removeChatChannels(); const id = chatId;
+  await removeChatChannels();
+  const id = chatId;
   messageChannel = supabase.channel(`eu-messages-${id}`)
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, async (p) => { if (chatId === id && p.new.chat_id === id) { await renderMessage(p.new); if (p.new.sender_id !== user.id && document.visibilityState === 'visible') await safeRpc(supabase, 'mark_chat_message_seen', { p_message_id: p.new.id }); } })
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, (p) => { if (chatId !== id) return; const r = document.querySelector(`[data-receipt="${p.new.id}"]`); if (r) r.textContent = receipt(p.new); })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, (p) => { if (chatId !== id) return; const mid = p.new?.message_id || p.old?.message_id; if (mid && document.querySelector(`[data-message-id="${mid}"]`)) refreshReactions(mid); })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, async (p) => {
+      if (chatId === id && p.new.chat_id === id) {
+        await renderMessage(p.new);
+        if (p.new.sender_id !== user.id && document.visibilityState === 'visible') {
+          await safeRpc(supabase, 'mark_chat_message_seen', { p_message_id: p.new.id });
+        }
+      }
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, (p) => {
+      if (chatId !== id) return;
+      const r = document.querySelector(`[data-receipt="${p.new.id}"]`);
+      if (r) r.textContent = receipt(p.new);
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, (p) => {
+      if (chatId !== id) return;
+      const mid = p.new?.message_id || p.old?.message_id;
+      if (mid && document.querySelector(`[data-message-id="${mid}"]`)) refreshReactions(mid);
+    })
     .subscribe();
+
   chatChannel = supabase.channel(`eu-chat-${id}`)
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chats', filter: `id=eq.${id}` }, (p) => { if (chatId === id && p.new.status === 'ended') strangerLeft(); })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_members', filter: `chat_id=eq.${id}` }, (p) => { if (chatId === id && p.new?.active === false && p.new?.user_id !== user.id) strangerLeft(); })
-    .on('broadcast', { event: 'typing' }, (p) => { if (chatId !== id) return; const line = $('#typingLine'); if (line && p.payload?.user_id !== user.id) { line.textContent = 'Stranger is typing…'; clearTimeout(typingTimeout); typingTimeout = setTimeout(() => { if ($('#typingLine')) $('#typingLine').textContent = ''; }, 1800); } })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chats', filter: `id=eq.${id}` }, (p) => {
+      if (chatId === id && p.new?.status === 'ended') strangerLeft();
+    })
+    .on('broadcast', { event: 'typing' }, (p) => {
+      if (chatId !== id) return;
+      const line = $('#typingLine');
+      if (line && p.payload?.user_id !== user.id) {
+        line.textContent = 'Stranger is typing…';
+        clearTimeout(typingTimeout);
+        typingTimeout = setTimeout(() => { if ($('#typingLine')) $('#typingLine').textContent = ''; }, 1800);
+      }
+    })
     .subscribe();
 }
 
@@ -631,9 +688,10 @@ function confirmLeave(e) {
 }
 
 async function leaveChat(continueMatching = false) {
+  if (leavingBusy) return;
+  leavingBusy = true;
   const oldId = chatId;
   stopTimers();
-  leavingBusy = false;
   matchingBusy = false;
   chatEnded = false;
   chatId = null;
@@ -644,6 +702,7 @@ async function leaveChat(continueMatching = false) {
   if (oldId && supabase) {
     await safeRpc(supabase, 'leave_chat', { p_chat_id: oldId });
   }
+  leavingBusy = false;
 
   if (continueMatching) await matchNext();
   else homeView();
