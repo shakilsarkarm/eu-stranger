@@ -14,13 +14,13 @@ let chatEnded = false;
 let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
 let activeReactionBar = null;
 let activeReactionTray = null;
+let leaveConfirmArmed = false;
+let leaveConfirmTimer = null;
 
 // Duplicate message prevention sets
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 
-// Matches backend allowlist to avoid "Unsupported reaction"
-const ALLOWED_REACTIONS = ['❤️','😂','😍','👍','😮','😢','🔥','👏','🥰','✨'];
 const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
 
 const WHATSAPP_EMOJI_GROUPS = [
@@ -255,6 +255,11 @@ function ensureChatEnhancementStyles() {
       transform:scale(1.12);
     }
 
+    .leave-btn.armed {
+      background:rgba(235, 90, 120, .22) !important;
+      color:#ff9eb5 !important;
+    }
+
     .message-tools {
       display:none !important;
     }
@@ -346,19 +351,32 @@ function closeReactionTray() {
   }
 }
 
+function resetLeaveConfirm() {
+  leaveConfirmArmed = false;
+  clearTimeout(leaveConfirmTimer);
+  leaveConfirmTimer = null;
+
+  const btn = $('#leaveBtn');
+  if (btn) {
+    btn.textContent = 'Leave chat';
+    btn.classList.remove('armed');
+  }
+}
+
 document.addEventListener('click', e => {
-  if (!activeReactionBar) return;
-  if (
-    e.target.closest('.eu-quick-reactions') ||
-    e.target.closest('.eu-react-corner')
-  ) return;
-  closeReactionBar();
+  if (activeReactionBar && !e.target.closest('.eu-quick-reactions, .eu-react-corner')) {
+    closeReactionBar();
+  }
+  if (leaveConfirmArmed && !e.target.closest('#leaveBtn')) {
+    resetLeaveConfirm();
+  }
 });
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     closeReactionBar();
     closeReactionTray();
+    resetLeaveConfirm();
   }
 });
 
@@ -386,6 +404,7 @@ async function removeChannels() {
 function resetMessageTracking() {
   closeReactionBar();
   closeReactionTray();
+  resetLeaveConfirm();
   lastMessageAt = null;
   lastMessageId = null;
   renderedMessageIds.clear();
@@ -1226,7 +1245,6 @@ async function subscribeChat() {
       }
     });
 }
-
 async function refreshReactions(id) {
   const {data,error}=await supabase
     .from('message_reactions')
@@ -1574,7 +1592,7 @@ function confirmNext() {
     </div>
   `;
 
-document.body.append(overlay);
+  document.body.append(overlay);
 
   const close=()=>overlay.remove();
 
@@ -1600,11 +1618,23 @@ document.body.append(overlay);
 }
 
 function confirmLeave() {
-  if(
-    confirm('Leave this conversation? The chat will end for both people.')
-  ) {
-    leaveChat(false);
+  const btn = $('#leaveBtn');
+  if (!btn) return;
+
+  if (!leaveConfirmArmed) {
+    leaveConfirmArmed = true;
+    btn.textContent = 'Sure?';
+    btn.classList.add('armed');
+
+    clearTimeout(leaveConfirmTimer);
+    leaveConfirmTimer = setTimeout(() => {
+      resetLeaveConfirm();
+    }, 3000);
+    return;
   }
+
+  resetLeaveConfirm();
+  leaveChat(false);
 }
 
 async function nextStranger() {
