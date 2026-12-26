@@ -64,6 +64,15 @@ const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':
 const time = (v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const $ = (s) => document.querySelector(s);
 
+async function safeRpc(client, fn, params = {}) {
+  if (!client) return { data: null, error: new Error('No client') };
+  try {
+    return await client.rpc(fn, params);
+  } catch (error) {
+    return { data: null, error };
+  }
+}
+
 function hasAcceptedRules() { return localStorage.getItem(RULES_ACCEPTED_KEY) === '1'; }
 function markRulesAccepted() { localStorage.setItem(RULES_ACCEPTED_KEY, '1'); }
 
@@ -237,14 +246,12 @@ async function recordAbuseAndMaybeBan() {
   let serverCount = nextLocal;
   let autoBanned = nextLocal >= MAX_ABUSE_WARNINGS;
   let banUntil = autoBanned ? Date.now() + BAN_DURATION_MS : null;
-  try {
-    const { data, error } = await supabase.rpc('record_auto_abuse_warning', { p_user_id: user.id });
-    if (!error && data?.[0]) {
-      serverCount = Number(data[0].warning_count || nextLocal);
-      autoBanned = Boolean(data[0].auto_banned);
-      banUntil = data[0].banned_until ? new Date(data[0].banned_until).getTime() : banUntil;
-    }
-  } catch (_) {}
+  const { data, error } = await safeRpc(supabase, 'record_auto_abuse_warning', { p_user_id: user.id });
+  if (!error && data?.[0]) {
+    serverCount = Number(data[0].warning_count || nextLocal);
+    autoBanned = Boolean(data[0].auto_banned);
+    banUntil = data[0].banned_until ? new Date(data[0].banned_until).getTime() : banUntil;
+  }
   localStorage.setItem(ABUSE_WARN_KEY(user?.id), JSON.stringify({ count: serverCount, banUntil }));
   return { count: serverCount, bannedNow: autoBanned };
 }
@@ -253,10 +260,8 @@ async function syncPeakActiveMembers(count) {
   const safeCount = Math.max(1, Number(count) || 1);
   if (safeCount > peakActiveMembersToday) peakActiveMembersToday = safeCount;
   if (!supabase || !user) return;
-  try {
-    const { data } = await supabase.rpc('record_peak_active_members', { p_count: safeCount });
-    if (typeof data === 'number') peakActiveMembersToday = data;
-  } catch (_) {}
+  const { data } = await safeRpc(supabase, 'record_peak_active_members', { p_count: safeCount });
+  if (typeof data === 'number') peakActiveMembersToday = data;
 }
 
 function updateActiveMemberUi(count) {
@@ -284,7 +289,12 @@ function resetLeaveConfirm() { leaveConfirmArmed = false; clearTimeout(leaveConf
 function resetNextConfirm() { nextConfirmArmed = false; clearTimeout(nextConfirmTimer); nextConfirmTimer = null; const btn = $('#nextBtn'); if (btn) { btn.textContent = chatEnded ? '⟳ Find next stranger' : '⟳ Next stranger'; btn.classList.remove('armed'); } }
 
 function stopTimers() { clearInterval(matchTimer); clearInterval(heartbeatTimer); clearInterval(messagePollTimer); matchTimer = heartbeatTimer = messagePollTimer = null; }
-async function removeChatChannels() { const mc = messageChannel, cc = chatChannel; messageChannel = chatChannel = null; if (mc) await supabase?.removeChannel(mc).catch(() => {}); if (cc) await supabase?.removeChannel(cc).catch(() => {}); }
+async function removeChatChannels() {
+  const mc = messageChannel, cc = chatChannel;
+  messageChannel = chatChannel = null;
+  try { if (mc) await supabase?.removeChannel(mc); } catch (_) {}
+  try { if (cc) await supabase?.removeChannel(cc); } catch (_) {}
+}
 function resetMessageTracking() { closeReactionBar(); closeReactionTray(); resetLeaveConfirm(); resetNextConfirm(); lastMessageAt = null; renderedMessageIds.clear(); renderingMessageIds.clear(); scannedAbuseMessageIds.clear(); }
 function setNotice(message, kind = 'error') { const el = $('#chatNotice') || $('#pageNotice'); if (el) { el.textContent = message || ''; el.dataset.kind = kind; } }
 
@@ -330,7 +340,7 @@ function shell(content) {
 
 function homeView() {
   chatEnded = false; leavingBusy = false; matchingBusy = false;
-  stopTimers(); removeChatChannels().catch(() => {}); resetMessageTracking();
+  stopTimers(); removeChatChannels(); resetMessageTracking();
   currentView = 'home'; chatId = null; replyTarget = null;
   shell(`<section class="hero-card"><div class="hero-art"><span>💬</span><i>✨</i><b>💗</b></div><p class="eyebrow">A LITTLE CHAT, A NEW CONNECTION</p><h1>Someone new is just a hello away.</h1><p class="subhead">Meet a random stranger. Share a smile. Keep it kind.</p><div class="feature-pills"><span>💜 Anonymous</span><span>🌸 Text only</span><span>🫧 Temporary chats</span></div><button class="start-btn" id="startBtn">Start chatting <span>→</span></button><p class="privacy-note">Never share passwords, phone numbers, addresses or personal contact details.</p></section>`);
   $('#startBtn').addEventListener('click', () => hasAcceptedRules() ? startMatching(true) : rulesView());
@@ -351,15 +361,15 @@ async function connect() {
   if (sessionError) throw sessionError;
   if (session?.user) user = session.user;
   else { const { data, error } = await supabase.auth.signInAnonymously(); if (error) throw error; user = data.user; }
-  await supabase.rpc('ensure_eu_profile').catch(() => {});
-  await supabase.rpc('eu_heartbeat').catch(() => {});
+  await safeRpc(supabase, 'ensure_eu_profile');
+  await safeRpc(supabase, 'eu_heartbeat');
 
   const { data: profile } = await supabase.from('profiles').select('is_banned,is_blocked,is_permanent_banned,banned_until').eq('user_id', user.id).maybeSingle();
   if (!profile?.is_banned && !profile?.is_permanent_banned && !profile?.is_blocked) localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   if (profile?.is_permanent_banned) throw new Error('This account is permanently banned.');
   if (profile?.is_blocked) throw new Error('This account is blocked by admin.');
   if (profile?.banned_until && new Date(profile.banned_until).getTime() <= Date.now()) {
-    await supabase.from('profiles').update({ is_banned: false, ban_type: 'none', banned_until: null, warning_count: 0 }).eq('user_id', user.id).catch(() => {});
+    try { await supabase.from('profiles').update({ is_banned: false, ban_type: 'none', banned_until: null, warning_count: 0 }).eq('user_id', user.id); } catch (_) {}
     localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   } else if (profile?.is_banned) {
     throw new Error(`This account is temporarily banned.${profile?.banned_until ? ` Remaining: ${formatBanRemaining(profile.banned_until)}.` : ''}`);
@@ -394,13 +404,13 @@ async function matchNext() {
   stopTimers(); await removeChatChannels(); resetMessageTracking();
   currentView = 'matching'; chatId = null; chatEnded = false; matchingBusy = false; leavingBusy = false;
   shell(`<section class="matching-card"><div class="spinner"></div><h2>Finding your person…</h2><p class="muted" id="matchStatus">Waiting for another person who is online.</p><button class="secondary-btn" id="cancelMatch">Cancel</button></section>`);
-  $('#cancelMatch').addEventListener('click', async () => { stopTimers(); await supabase?.rpc('cancel_matching').catch(() => {}); homeView(); });
+  $('#cancelMatch').addEventListener('click', async () => { stopTimers(); await safeRpc(supabase, 'cancel_matching'); homeView(); });
 
   const check = async () => {
     if (matchingBusy || currentView !== 'matching') return;
     matchingBusy = true;
     try {
-      const { data, error } = await supabase.rpc('find_or_create_chat');
+      const { data, error } = await safeRpc(supabase, 'find_or_create_chat');
       if (error) throw error;
       if (data?.status === 'banned') throw new Error('This account is temporarily banned.');
       if (data?.status === 'matched' && data.chat_id) { stopTimers(); chatId = data.chat_id; await openChat(); }
@@ -412,7 +422,10 @@ async function matchNext() {
   await check();
   if (currentView === 'matching') {
     matchTimer = setInterval(check, 2200);
-    heartbeatTimer = setInterval(async () => { await supabase.rpc('eu_heartbeat').catch(() => {}); await presenceChannel?.track({ user_id: user.id, view: currentView, at: Date.now() }).catch(() => {}); }, 15000);
+    heartbeatTimer = setInterval(async () => {
+      await safeRpc(supabase, 'eu_heartbeat');
+      try { await presenceChannel?.track({ user_id: user.id, view: currentView, at: Date.now() }); } catch (_) {}
+    }, 15000);
   }
 }
 
@@ -444,14 +457,14 @@ async function openChat() {
   }, 2500);
   heartbeatTimer = setInterval(async () => {
     if (currentView !== 'chat' || chatId !== activeRoomId) return;
-    await supabase.rpc('eu_heartbeat').catch(() => {});
+    await safeRpc(supabase, 'eu_heartbeat');
   }, 15000);
 }
 
 async function scanStrangerMessageForAbuse(m) {
   if (!m || m.sender_id === user.id || scannedAbuseMessageIds.has(m.id) || !isAbusive(m.body)) return;
   scannedAbuseMessageIds.add(m.id);
-  try { await supabase.rpc('record_auto_abuse_warning', { p_user_id: m.sender_id }); } catch (_) {}
+  await safeRpc(supabase, 'record_auto_abuse_warning', { p_user_id: m.sender_id });
 }
 
 async function loadMessages(initial = false) {
@@ -484,7 +497,7 @@ async function renderMessage(m) {
     box.append(el); renderedMessageIds.add(m.id); lastMessageAt = m.created_at;
     el.querySelector('[data-react]')?.addEventListener('click', (e) => { e.stopPropagation(); showReactions(m.id, e.currentTarget); });
     el.querySelectorAll('[data-reaction]').forEach((b) => b.addEventListener('click', () => toggleReaction(m.id, b.dataset.reaction)));
-    if (!mine) await supabase.rpc('mark_chat_message_delivered', { p_message_id: m.id }).catch(() => {});
+    if (!mine) await safeRpc(supabase, 'mark_chat_message_delivered', { p_message_id: m.id });
     scrollMessages();
   } finally { renderingMessageIds.delete(m.id); }
 }
@@ -499,7 +512,7 @@ function renderReactions(rows, id) {
 async function subscribeChat() {
   await removeChatChannels(); const id = chatId;
   messageChannel = supabase.channel(`eu-messages-${id}`)
-    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, async (p) => { if (chatId === id && p.new.chat_id === id) { await renderMessage(p.new); if (p.new.sender_id !== user.id && document.visibilityState === 'visible') await supabase.rpc('mark_chat_message_seen', { p_message_id: p.new.id }).catch(() => {}); } })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, async (p) => { if (chatId === id && p.new.chat_id === id) { await renderMessage(p.new); if (p.new.sender_id !== user.id && document.visibilityState === 'visible') await safeRpc(supabase, 'mark_chat_message_seen', { p_message_id: p.new.id }); } })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'messages', filter: `chat_id=eq.${id}` }, (p) => { if (chatId !== id) return; const r = document.querySelector(`[data-receipt="${p.new.id}"]`); if (r) r.textContent = receipt(p.new); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'message_reactions' }, (p) => { if (chatId !== id) return; const mid = p.new?.message_id || p.old?.message_id; if (mid && document.querySelector(`[data-message-id="${mid}"]`)) refreshReactions(mid); })
     .subscribe();
@@ -545,13 +558,13 @@ function showReactions(id, anchorEl) {
   bar.querySelector('[data-more-emoji]')?.addEventListener('click', () => { closeReactionBar(); openWhatsAppReactionTray(id); });
 }
 
-async function toggleReaction(id, emoji) { const { error } = await supabase.rpc('toggle_message_reaction', { p_message_id: id, p_emoji: emoji }); if (error) setNotice(error.message); else { setNotice('', 'success'); await refreshReactions(id); } }
+async function toggleReaction(id, emoji) { const { error } = await safeRpc(supabase, 'toggle_message_reaction', { p_message_id: id, p_emoji: emoji }); if (error) setNotice(error.message); else { setNotice('', 'success'); await refreshReactions(id); } }
 function clearReply() { replyTarget = null; const p = $('#replyPreview'); if (p) p.hidden = true; }
 function toggleEmojiPicker() { const p = $('#emojiPicker'); if (!p) return; delete p.dataset.reactMessageId; const nextHidden = !p.hidden; p.hidden = nextHidden; if (!nextHidden) { p.innerHTML = buildEmojiPickerHtml(Number(p.dataset.tabIndex || 0)); bindEmojiPickerEvents(); } }
 async function insertEmoji(e) { saveRecentEmoji(e); const p = $('#emojiPicker'); const mid = p?.dataset.reactMessageId; if (mid) { delete p.dataset.reactMessageId; p.hidden = true; await toggleReaction(mid, e); return; } const i = $('#messageInput'); i.value += e; i.focus(); }
 
 let typingSentAt = 0;
-async function sendTyping() { if (!chatChannel || Date.now() - typingSentAt < 900) return; typingSentAt = Date.now(); await chatChannel.send({ type: 'broadcast', event: 'typing', payload: { user_id: user.id } }).catch(() => {}); }
+async function sendTyping() { if (!chatChannel || Date.now() - typingSentAt < 900) return; typingSentAt = Date.now(); try { await chatChannel.send({ type: 'broadcast', event: 'typing', payload: { user_id: user.id } }); } catch (_) {} }
 
 async function sendMessage(e) {
   e.preventDefault();
@@ -572,7 +585,7 @@ async function sendMessage(e) {
   }
 
   try {
-    const { data, error } = await supabase.rpc('send_chat_message', { p_chat_id: chatId, p_body: body, p_reply_to: replyTarget?.id || null });
+    const { data, error } = await safeRpc(supabase, 'send_chat_message', { p_chat_id: chatId, p_body: body, p_reply_to: replyTarget?.id || null });
     if (error) throw error;
     if (data?.status === 'sent') { input.value = ''; clearReply(); setNotice('', 'success'); await loadMessages(false); }
     else setNotice(data?.reason || 'Message was not accepted.');
@@ -583,7 +596,7 @@ async function sendMessage(e) {
 async function markIncomingSeen() {
   if (!chatId || !user || currentView !== 'chat') return;
   const { data } = await supabase.from('messages').select('id').eq('chat_id', chatId).neq('sender_id', user.id).is('seen_at', null).limit(100);
-  for (const m of data || []) await supabase.rpc('mark_chat_message_seen', { p_message_id: m.id }).catch(() => {});
+  for (const m of data || []) await safeRpc(supabase, 'mark_chat_message_seen', { p_message_id: m.id });
 }
 
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && currentView === 'chat') { loadMessages(false); markIncomingSeen(); } });
@@ -626,10 +639,10 @@ async function leaveChat(continueMatching = false) {
   chatId = null;
   replyTarget = null;
   resetMessageTracking();
-  removeChatChannels().catch(() => {});
+  await removeChatChannels();
 
   if (oldId && supabase) {
-    supabase.rpc('leave_chat', { p_chat_id: oldId }).catch(() => {});
+    await safeRpc(supabase, 'leave_chat', { p_chat_id: oldId });
   }
 
   if (continueMatching) await matchNext();
@@ -653,9 +666,9 @@ function showChatMenu() {
     close();
     const { data: members } = await supabase.from('chat_members').select('user_id').eq('chat_id', chatId).neq('user_id', user.id).limit(1);
     const targetUid = members?.[0]?.user_id || null;
-    const { error } = await supabase.rpc('report_chat_user', { p_chat_id: chatId, p_reason: finalReason });
+    const { error } = await safeRpc(supabase, 'report_chat_user', { p_chat_id: chatId, p_reason: finalReason });
     if (error && targetUid) {
-      await supabase.from('reports').insert({ reported_user_id: targetUid, reporter_user_id: user.id, chat_id: chatId, reason: finalReason, source: 'manual_menu', status: 'pending' }).catch(() => {});
+      try { await supabase.from('reports').insert({ reported_user_id: targetUid, reporter_user_id: user.id, chat_id: chatId, reason: finalReason, source: 'manual_menu', status: 'pending' }); } catch (_) {}
     }
     await leaveChat(false);
   });
@@ -664,7 +677,7 @@ function showChatMenu() {
 function strangerLeft(message = 'Stranger left the conversation.') {
   if (currentView !== 'chat' || chatEnded) return;
   chatEnded = true; leavingBusy = false;
-  stopTimers(); removeChatChannels().catch(() => {});
+  stopTimers(); removeChatChannels();
   if ($('#connectionStatus')) $('#connectionStatus').textContent = 'Stranger left';
   if ($('#chatEndedNotice')) { $('#chatEndedNotice').textContent = `${message} Tap Find next stranger to meet someone new.`; $('#chatEndedNotice').hidden = false; }
   if ($('#messageInput')) $('#messageInput').disabled = true;
@@ -696,8 +709,8 @@ async function renderAdminDashboard(activeTab = 'reports') {
 
   const [statsRes, reportsRes, profilesRes] = await Promise.all([
     client.from('daily_member_stats').select('stat_date,peak_active_members').in('stat_date', [dToday, dYesterday, dDayBefore]),
-    client.rpc('admin_list_reports', { p_limit: 100, p_include_resolved: adminIncludeResolved }),
-    client.rpc('admin_list_profiles', { p_limit: 100, p_include_inactive: adminIncludeInactive })
+    safeRpc(client, 'admin_list_reports', { p_limit: 100, p_include_resolved: adminIncludeResolved }),
+    safeRpc(client, 'admin_list_profiles', { p_limit: 100, p_include_inactive: adminIncludeInactive })
   ]);
 
   const statsRows = statsRes.data || [];
@@ -719,7 +732,7 @@ async function renderAdminDashboard(activeTab = 'reports') {
     body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User</th><th>Reason</th><th>Status</th><th>Note</th><th>Review</th></tr></thead><tbody>${reports.map((r) => `<tr><td><code>${esc(String(r.reported_user_id || ''))}</code></td><td>${esc(r.reason || '')}</td><td><span class="eu-badge ${(r.status || 'pending') === 'pending' ? 'b-warn' : 'b-ok'}">${esc(r.status || 'pending')}</span></td><td><input class="eu-input" data-rnote="${esc(r.id)}" value="${esc(r.admin_note || '')}" placeholder="Review note..."></td><td class="eu-actions"><button class="eu-btn ok" data-rev="${esc(r.id)}" data-st="reviewed">Reviewed</button><button class="eu-btn primary" data-rev="${esc(r.id)}" data-st="action_taken">Action Taken</button></td></tr>`).join('') || '<tr><td colspan="5">No manual reports found.</td></tr>'}</tbody></table></div>`;
     body.querySelectorAll('[data-rev]').forEach((btn) => btn.addEventListener('click', async () => {
       const id = btn.dataset.rev, status = btn.dataset.st, note = body.querySelector(`[data-rnote="${id}"]`)?.value.trim() || '';
-      const { error } = await client.rpc('admin_review_report', { p_report_id: id, p_status: status, p_note: note });
+      const { error } = await safeRpc(client, 'admin_review_report', { p_report_id: id, p_status: status, p_note: note });
       if (error) return setAdmMsg(error.message, true);
       setAdmMsg('Report updated.');
       renderAdminDashboard('reports');
@@ -733,7 +746,7 @@ async function renderAdminDashboard(activeTab = 'reports') {
     body.querySelectorAll('[data-uid][data-act]').forEach((btn) => btn.addEventListener('click', async () => {
       const uid = btn.dataset.uid, act = btn.dataset.act;
       const mins = Math.max(1, Number(body.querySelector(`[data-minutes="${uid}"]`)?.value || 60));
-      const { error } = await client.rpc('admin_set_user_ban', { p_user_id: uid, p_action: act, p_minutes: mins });
+      const { error } = await safeRpc(client, 'admin_set_user_ban', { p_user_id: uid, p_action: act, p_minutes: mins });
       if (error) return setAdmMsg(error.message, true);
       setAdmMsg(act === 'unban' ? 'User unbanned.' : `Action applied (${act}).`);
       renderAdminDashboard('users');
@@ -752,7 +765,7 @@ async function renderAdminDashboard(activeTab = 'reports') {
 
 async function boot() {
   if (window.location.hash === ADMIN_SECRET_HASH) {
-    stopTimers(); await removeChatChannels().catch(() => {});
+    stopTimers(); await removeChatChannels();
     const client = getAdminClient();
     const { data: { session } } = await client.auth.getSession();
     if (!session?.user) return renderAdminLogin();
