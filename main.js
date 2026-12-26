@@ -8,7 +8,8 @@ const app = document.querySelector('#app');
 let supabase, user, chatId = null;
 let currentView = 'home';
 let matchTimer = null, heartbeatTimer = null, messagePollTimer = null;
-let messageChannel = null, chatChannel = null;
+let messageChannel = null, chatChannel = null, presenceChannel = null;
+let activeMemberCount = 1;
 let matchingBusy = false, sendingBusy = false, leavingBusy = false;
 let chatEnded = false;
 let lastMessageAt = null, lastMessageId = null, replyTarget = null, typingTimeout = null;
@@ -593,6 +594,51 @@ function formatBanRemaining(bannedUntilIso) {
   return `${hours}h ${mins}m`;
 }
 
+function updateActiveMemberUi(count) {
+  activeMemberCount = Math.max(1, Number(count) || 1);
+  const el = $('#connectionStatus');
+  if (el && currentView === 'chat' && !chatEnded) {
+    el.textContent = `${activeMemberCount} active members`;
+  }
+}
+
+async function joinSitePresence() {
+  if (!supabase || !user) return;
+  if (presenceChannel) {
+    await presenceChannel.track({
+      user_id: user.id,
+      view: currentView,
+      at: Date.now()
+    });
+    return;
+  }
+
+  presenceChannel = supabase.channel('eu-site-presence', {
+    config: { presence: { key: user.id } }
+  });
+
+  const syncCount = () => {
+    const state = presenceChannel.presenceState();
+    const count = Object.keys(state || {}).length || 1;
+    updateActiveMemberUi(count);
+  };
+
+  presenceChannel
+    .on('presence', { event: 'sync' }, syncCount)
+    .on('presence', { event: 'join' }, syncCount)
+    .on('presence', { event: 'leave' }, syncCount)
+    .subscribe(async status => {
+      if (status === 'SUBSCRIBED') {
+        await presenceChannel.track({
+          user_id: user.id,
+          view: currentView,
+          at: Date.now()
+        });
+        syncCount();
+      }
+    });
+}
+
 function closeReactionBar() {
   if (activeReactionBar) {
     activeReactionBar.remove();
@@ -673,7 +719,7 @@ function stopTimers() {
   messagePollTimer = null;
 }
 
-async function removeChannels() {
+async function removeChatChannels() {
   const mc = messageChannel;
   const cc = chatChannel;
 
@@ -769,7 +815,7 @@ function shell(content) {
 function homeView() {
   chatEnded = false;
   stopTimers();
-  removeChannels().catch(()=>{});
+  removeChatChannels().catch(()=>{});
   resetMessageTracking();
 
   currentView = 'home';
@@ -803,7 +849,7 @@ function homeView() {
       </button>
 
       <p class="privacy-note">
-        For adults 18+. Never share passwords, phone numbers,
+        Never share passwords, phone numbers,
         addresses or personal contact details.
       </p>
     </section>
@@ -925,6 +971,8 @@ async function connect() {
     const rem = profile?.banned_until ? ` Remaining: ${formatBanRemaining(profile.banned_until)}.` : ' (24 hours).';
     throw new Error(`This account is temporarily banned for 24 hours.${rem}`);
   }
+
+  await joinSitePresence();
 }
 
 async function startMatching() {
@@ -951,7 +999,7 @@ async function startMatching() {
 
 async function matchNext() {
   stopTimers();
-  await removeChannels();
+  await removeChatChannels();
   resetMessageTracking();
 
   currentView = 'matching';
@@ -1041,6 +1089,14 @@ async function matchNext() {
       if (error) {
         console.warn('Heartbeat:', error.message);
       }
+
+      if (presenceChannel) {
+        await presenceChannel.track({
+          user_id: user.id,
+          view: currentView,
+          at: Date.now()
+        });
+      }
     }, 15000);
   }
 }
@@ -1073,7 +1129,7 @@ async function openChat() {
 
           <div class="status">
             <i class="live-dot"></i>
-            <span id="connectionStatus">Verifying connection…</span>
+            <span id="connectionStatus">${activeMemberCount} active members</span>
           </div>
         </div>
 
@@ -1160,7 +1216,8 @@ async function openChat() {
     return;
   }
 
-  $('#connectionStatus').textContent = 'Connected · Anonymous';
+  $('#connectionStatus').textContent = `${activeMemberCount} active members`;
+  await joinSitePresence();
 
   await loadMessages(true);
   await subscribeChat();
@@ -1175,6 +1232,14 @@ async function openChat() {
     const {error} = await supabase.rpc('eu_heartbeat');
 
     if (error) console.warn('Heartbeat:', error.message);
+
+    if (presenceChannel) {
+      await presenceChannel.track({
+        user_id: user.id,
+        view: currentView,
+        at: Date.now()
+      });
+    }
 
     const {data:mine} = await supabase
       .from('chat_members')
@@ -1462,7 +1527,7 @@ function renderReactions(rows,id) {
 }
 
 async function subscribeChat() {
-  await removeChannels();
+  await removeChatChannels();
 
   const id = chatId;
 
@@ -1969,7 +2034,7 @@ async function leaveChat(continueMatching=false) {
     console.warn('Leave chat:',e.message);
   }
 
-  await removeChannels();
+  await removeChatChannels();
   resetMessageTracking();
 
   chatId=null;
@@ -2063,7 +2128,7 @@ function strangerLeft(message='Stranger left the conversation.') {
 
   stopTimers();
 
-  removeChannels().catch(()=>{});
+  removeChatChannels().catch(()=>{});
 
   const status=$('#connectionStatus');
 
