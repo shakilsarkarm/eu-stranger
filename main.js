@@ -25,6 +25,8 @@ const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
 const scannedAbuseMessageIds = new Set();
 const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
+const MAX_ABUSE_WARNINGS = 5;
+const ABUSE_WARN_KEY = (uid) => `eu-abuse-warns-${uid || 'anon'}`;
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const normalizeForCheck = (text) =>
@@ -106,6 +108,7 @@ function isAbusive(text) {
   const normalized = normalizeForCheck(text);
   return ABUSE_PATTERNS.some((re) => re.test(normalized));
 }
+
 const PHONE_NUMBER_PATTERN = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?)?\d{3,4}[\s.-]?\d{3,5}/;
 
 const RECENT_EMOJI_KEY = 'eu-recent-emojis';
@@ -661,12 +664,70 @@ function containsPhoneNumber(text) {
   return PHONE_NUMBER_PATTERN.test(cleaned);
 }
 
-function formatBanRemaining(bannedUntilIso) {
-  const ms = new Date(bannedUntilIso).getTime() - Date.now();
+function formatBanRemaining(bannedUntilMsOrIso) {
+  const targetMs = typeof bannedUntilMsOrIso === 'number'
+    ? bannedUntilMsOrIso
+    : new Date(bannedUntilMsOrIso).getTime();
+  const ms = targetMs - Date.now();
   if (ms <= 0) return '';
   const hours = Math.floor(ms / (1000 * 60 * 60));
   const mins = Math.ceil((ms % (1000 * 60 * 60)) / (1000 * 60));
   return `${hours}h ${mins}m`;
+}
+
+function getLocalAbuseWarnings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ABUSE_WARN_KEY(user?.id)) || '{}');
+    if (raw.banUntil && Date.now() < raw.banUntil) {
+      return { count: MAX_ABUSE_WARNINGS, banUntil: raw.banUntil };
+    }
+    if (raw.banUntil && Date.now() >= raw.banUntil) {
+      localStorage.removeItem(ABUSE_WARN_KEY(user?.id));
+      return { count: 0, banUntil: null };
+    }
+    return { count: Number(raw.count) || 0, banUntil: null };
+  } catch {
+    return { count: 0, banUntil: null };
+  }
+}
+
+async function apply24hSelfBanIfNeeded(warningCount) {
+  if (Number(warningCount) < MAX_ABUSE_WARNINGS || !user) return false;
+  const bannedUntilMs = Date.now() + BAN_DURATION_MS;
+  const bannedUntilIso = new Date(bannedUntilMs).toISOString();
+
+  localStorage.setItem(
+    ABUSE_WARN_KEY(user.id),
+    JSON.stringify({ count: MAX_ABUSE_WARNINGS, banUntil: bannedUntilMs })
+  );
+
+  try {
+    await supabase
+      .from('profiles')
+      .update({ is_banned: true, banned_until: bannedUntilIso })
+      .eq('user_id', user.id);
+  } catch (e) {
+    console.warn('Profile ban update failed:', e.message);
+  }
+  return true;
+}
+
+async function recordAbuseAndMaybeBan() {
+  const current = getLocalAbuseWarnings();
+  const nextCount = current.count + 1;
+  const bannedNow = nextCount >= MAX_ABUSE_WARNINGS;
+  const banUntil = bannedNow ? Date.now() + BAN_DURATION_MS : null;
+
+  localStorage.setItem(
+    ABUSE_WARN_KEY(user?.id),
+    JSON.stringify({ count: nextCount, banUntil })
+  );
+
+  if (bannedNow) {
+    await apply24hSelfBanIfNeeded(nextCount);
+  }
+
+  return { count: nextCount, bannedNow };
 }
 
 function updateActiveMemberUi(count) {
@@ -1026,6 +1087,11 @@ async function connect() {
 
   if (error) throw error;
 
+  const localBan = getLocalAbuseWarnings();
+  if (localBan.banUntil) {
+    throw new Error(`This account is temporarily banned for 24 hours. Remaining: ${formatBanRemaining(localBan.banUntil)}.`);
+  }
+
   const {
     data:profile,
     error:profileError
@@ -1042,6 +1108,7 @@ async function connect() {
       .from('profiles')
       .update({ is_banned: false, banned_until: null, warning_count: 0 })
       .eq('user_id', user.id);
+    localStorage.removeItem(ABUSE_WARN_KEY(user.id));
   } else if (profile?.is_banned) {
     const rem = profile?.banned_until ? ` Remaining: ${formatBanRemaining(profile.banned_until)}.` : ' (24 hours).';
     throw new Error(`This account is temporarily banned for 24 hours.${rem}`);
@@ -1920,16 +1987,6 @@ async function sendTyping() {
   });
 }
 
-async function apply24hSelfBanIfNeeded(warningCount) {
-  if (Number(warningCount) < 5 || !user) return false;
-  const bannedUntil = new Date(Date.now() + BAN_DURATION_MS).toISOString();
-  await supabase
-    .from('profiles')
-    .update({ is_banned: true, banned_until: bannedUntil })
-    .eq('user_id', user.id);
-  return true;
-}
-
 async function sendMessage(e) {
   e.preventDefault();
 
@@ -1938,12 +1995,36 @@ async function sendMessage(e) {
 
   if(!body||!chatId||sendingBusy||chatEnded)return;
 
+  const localBan = getLocalAbuseWarnings();
+  if (localBan.banUntil) {
+    setNotice(`This account is banned for 24 hours (${formatBanRemaining(localBan.banUntil)}).`);
+    chatEnded = true;
+    setTimeout(() => homeView(), 1200);
+    return;
+  }
+
   sendingBusy=true;
   input.disabled=true;
   $('#sendBtn').disabled=true;
 
   if (containsPhoneNumber(body)) {
     setNotice('Phone number share is not allowed (does not count toward ban).');
+    sendingBusy=false;
+    input.disabled=chatEnded;
+    $('#sendBtn').disabled=chatEnded;
+    if(!chatEnded) input.focus();
+    return;
+  }
+
+  if (isAbusive(body)) {
+    const res = await recordAbuseAndMaybeBan();
+    if (res.bannedNow) {
+      setNotice('5 warnings reached. Your account is banned for 24 hours.');
+      chatEnded = true;
+      setTimeout(() => homeView(), 1400);
+    } else {
+      setNotice(`Abusive word blocked. Warning ${res.count} of ${MAX_ABUSE_WARNINGS}.`);
+    }
     sendingBusy=false;
     input.disabled=chatEnded;
     $('#sendBtn').disabled=chatEnded;
@@ -1973,16 +2054,18 @@ async function sendMessage(e) {
       setNotice(
         bannedNow
           ? '5 warnings reached. Your account is banned for 24 hours.'
-          : `${data.reason}. Warning ${warnCount} of 5.`
+          : `${data.reason || 'Warning'}. Warning ${warnCount} of ${MAX_ABUSE_WARNINGS}.`
       );
 
       if(bannedNow) {
+        chatEnded = true;
         setTimeout(()=>homeView(),1400);
       }
 
     } else if(data?.status==='banned') {
-      await apply24hSelfBanIfNeeded(5);
+      await apply24hSelfBanIfNeeded(MAX_ABUSE_WARNINGS);
       setNotice('This account is banned for 24 hours.');
+      chatEnded = true;
       setTimeout(()=>homeView(),1400);
 
     } else if(data?.status==='invalid') {
@@ -2279,4 +2362,4 @@ function showInfo(type) {
   alert(`${type}\n\n${content[type]||''}`);
 }
 
-homeView(); 
+homeView();
