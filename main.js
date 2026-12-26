@@ -19,9 +19,15 @@ let leaveConfirmTimer = null;
 let nextConfirmArmed = false;
 let nextConfirmTimer = null;
 
-// Duplicate message prevention sets
+// Duplicate message prevention & abuse auto-moderation tracking
 const renderedMessageIds = new Set();
 const renderingMessageIds = new Set();
+const scannedAbuseMessageIds = new Set();
+const BAN_DURATION_MS = 24 * 60 * 60 * 1000;
+const ABUSE_PATTERNS = [
+  /\b(fuck|f\*ck|fck|shit|bitch|asshole|bastard|dick|cock|pussy|whore|slut|idiot|moron|retard|nigger|faggot)\b/i,
+  /\b(madarchod|bhenchod|chutiya|bc|mc|sala|harami|kuttar|randi|khanki)\b/i
+];
 
 const RECENT_EMOJI_KEY = 'eu-recent-emojis';
 const QUICK_REACTIONS = ['👍','❤️','😂','😮','😢','🔥','👏'];
@@ -57,6 +63,22 @@ const time = v => new Date(v).toLocaleTimeString([], {
 });
 
 const $ = s => document.querySelector(s);
+
+function euLogoSvg() {
+  return `
+    <svg class="eu-logo-svg" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+      <defs>
+        <linearGradient id="euLogoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#9b8cf5"/>
+          <stop offset="100%" stop-color="#d99adf"/>
+        </linearGradient>
+      </defs>
+      <circle cx="18" cy="18" r="16.5" fill="url(#euLogoGrad)"/>
+      <circle cx="18" cy="18" r="12.2" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="1.2" stroke-dasharray="2.2 3.1"/>
+      <text x="18" y="21.5" text-anchor="middle" fill="#1d152e" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.6">EU</text>
+    </svg>
+  `;
+}
 
 function getRecentEmojis() {
   try {
@@ -136,6 +158,18 @@ function ensureChatEnhancementStyles() {
   style.id = 'eu-chat-enhancements';
 
   style.textContent = `
+    .brand-mini {
+      display:inline-flex !important;
+      align-items:center !important;
+      gap:9px !important;
+    }
+
+    .eu-logo-svg {
+      flex:0 0 auto;
+      border-radius:999px;
+      box-shadow:0 4px 14px rgba(155,140,245,.32);
+    }
+
     .message-row {
       display:flex !important;
       width:100%;
@@ -450,7 +484,7 @@ function ensureChatEnhancementStyles() {
 
     .eu-confirm-card {
       width:min(100%,390px);
-      padding:24px;
+      padding:22px;
       border-radius:22px;
       background:var(--card-bg,#292438);
       color:var(--text,#fff);
@@ -458,26 +492,63 @@ function ensureChatEnhancementStyles() {
     }
 
     .eu-confirm-card h3 {
-      margin:0 0 10px;
-      font-size:20px;
+      margin:0 0 8px;
+      font-size:19px;
     }
 
     .eu-confirm-card p {
-      margin:0;
+      margin:0 0 14px;
       line-height:1.5;
-      opacity:.82;
+      font-size:14px;
+      opacity:.84;
+    }
+
+    .eu-report-reasons {
+      display:flex;
+      flex-wrap:wrap;
+      gap:8px;
+      margin-bottom:12px;
+    }
+
+    .eu-report-chip {
+      border:1px solid rgba(155,140,245,.35);
+      background:rgba(155,140,245,.12);
+      color:inherit;
+      border-radius:999px;
+      padding:6px 12px;
+      font-size:12.5px;
+      cursor:pointer;
+    }
+
+    .eu-report-chip.active {
+      background:linear-gradient(110deg,#d99adf,#9b8cf5);
+      color:#241b35;
+      border-color:transparent;
+      font-weight:600;
+    }
+
+    .eu-report-input {
+      width:100%;
+      box-sizing:border-box;
+      border-radius:12px;
+      border:1px solid rgba(150,140,170,.32);
+      background:rgba(0,0,0,.18);
+      color:inherit;
+      padding:10px 12px;
+      font:inherit;
+      font-size:14px;
     }
 
     .eu-confirm-actions {
       display:flex;
       justify-content:flex-end;
       gap:10px;
-      margin-top:24px;
+      margin-top:18px;
     }
 
     .eu-confirm-actions button {
-      min-height:42px;
-      padding:0 18px;
+      min-height:40px;
+      padding:0 16px;
       border:0;
       border-radius:12px;
       font:inherit;
@@ -497,6 +568,20 @@ function ensureChatEnhancementStyles() {
   `;
 
   document.head.append(style);
+}
+
+function isAbusiveText(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return ABUSE_PATTERNS.some(rx => rx.test(s));
+}
+
+function formatBanRemaining(bannedUntilIso) {
+  const ms = new Date(bannedUntilIso).getTime() - Date.now();
+  if (ms <= 0) return '';
+  const hours = Math.floor(ms / (1000 * 60 * 60));
+  const mins = Math.ceil((ms % (1000 * 60 * 60)) / (1000 * 60));
+  return `${hours}h ${mins}m`;
 }
 
 function closeReactionBar() {
@@ -560,6 +645,7 @@ document.addEventListener('keydown', e => {
     closeReactionTray();
     resetLeaveConfirm();
     resetNextConfirm();
+    $('#reportModal')?.remove();
     const picker = $('#emojiPicker');
     if (picker) {
       picker.hidden = true;
@@ -598,6 +684,7 @@ function resetMessageTracking() {
   lastMessageId = null;
   renderedMessageIds.clear();
   renderingMessageIds.clear();
+  scannedAbuseMessageIds.clear();
 }
 
 function setNotice(message, kind='error') {
@@ -610,11 +697,13 @@ function setNotice(message, kind='error') {
 }
 
 function shell(content) {
+  ensureChatEnhancementStyles();
+
   app.innerHTML = `
     <main class="page">
       <header class="topbar">
-        <a class="brand-mini" href="#" id="brandHome">
-          <span class="brand-symbol">✦</span>
+        <a class="brand-mini" href="#home" id="brandHome" title="Go to Home">
+          ${euLogoSvg()}
           <span>EU STRANGER</span>
         </a>
 
@@ -643,7 +732,11 @@ function shell(content) {
 
   $('#brandHome')?.addEventListener('click', e => {
     e.preventDefault();
-    if (currentView !== 'chat') homeView();
+    if (currentView === 'chat') {
+      leaveChat(false);
+    } else {
+      homeView();
+    }
   });
 
   $('#themeBtn')?.addEventListener('click', () => {
@@ -809,16 +902,20 @@ async function connect() {
     error:profileError
   } = await supabase
     .from('profiles')
-    .select('is_banned')
+    .select('is_banned,banned_until')
     .eq('user_id',user.id)
     .maybeSingle();
 
   if (profileError) throw profileError;
 
-  if (profile?.is_banned) {
-    throw new Error(
-      'This account has been restricted for repeated rule violations.'
-    );
+  if (profile?.banned_until && new Date(profile.banned_until).getTime() <= Date.now()) {
+    await supabase
+      .from('profiles')
+      .update({ is_banned: false, banned_until: null, warning_count: 0 })
+      .eq('user_id', user.id);
+  } else if (profile?.is_banned) {
+    const rem = profile?.banned_until ? ` Remaining: ${formatBanRemaining(profile.banned_until)}.` : ' (24 hours).';
+    throw new Error(`This account is temporarily banned for 24 hours.${rem}`);
   }
 }
 
@@ -886,7 +983,7 @@ async function matchNext() {
       if (currentView !== 'matching') return;
 
       if (data?.status === 'banned') {
-        throw new Error('This account is restricted.');
+        throw new Error('This account is temporarily banned for 24 hours.');
       }
 
       if (data?.status === 'matched' && data.chat_id) {
@@ -949,8 +1046,7 @@ async function cancelMatching() {
 
   homeView();
 }
-
- async function openChat() {
+async function openChat() {
   currentView = 'chat';
   chatEnded = false;
   replyTarget = null;
@@ -1083,6 +1179,29 @@ async function cancelMatching() {
   }, 15000);
 }
 
+async function scanStrangerMessageForAbuse(m) {
+  if (!m || m.sender_id === user.id) return;
+  if (scannedAbuseMessageIds.has(m.id)) return;
+  if (!isAbusiveText(m.body)) return;
+
+  scannedAbuseMessageIds.add(m.id);
+
+  try {
+    await supabase.rpc('report_chat_user', {
+      p_chat_id: chatId,
+      p_reason: `Auto-detected abusive/vulgar message (${m.id})`
+    });
+
+    const bannedUntil = new Date(Date.now() + BAN_DURATION_MS).toISOString();
+    await supabase
+      .from('profiles')
+      .update({ is_banned: true, banned_until: bannedUntil })
+      .eq('user_id', m.sender_id);
+  } catch (e) {
+    console.warn('Auto abuse flag:', e.message);
+  }
+}
+
 async function loadMessages(initial=false) {
   if (!chatId || currentView !== 'chat') return;
 
@@ -1106,6 +1225,7 @@ async function loadMessages(initial=false) {
   }
 
   for (const m of data || []) {
+    await scanStrangerMessageForAbuse(m);
     if (renderedMessageIds.has(m.id)) continue;
     await renderMessage(m);
   }
@@ -1193,6 +1313,7 @@ async function renderMessage(m) {
   renderingMessageIds.add(m.id);
 
   try {
+    await scanStrangerMessageForAbuse(m);
     box.querySelector('.empty-chat')?.remove();
 
     let reply = '';
@@ -1649,6 +1770,16 @@ async function sendTyping() {
   });
 }
 
+async function apply24hSelfBanIfNeeded(warningCount) {
+  if (Number(warningCount) < 5 || !user) return false;
+  const bannedUntil = new Date(Date.now() + BAN_DURATION_MS).toISOString();
+  await supabase
+    .from('profiles')
+    .update({ is_banned: true, banned_until: bannedUntil })
+    .eq('user_id', user.id);
+  return true;
+}
+
 async function sendMessage(e) {
   e.preventDefault();
 
@@ -1677,16 +1808,23 @@ async function sendMessage(e) {
       await loadMessages(false);
 
     } else if(data?.status==='warning') {
+      const warnCount = Number(data.warning_count || 0);
+      const bannedNow = data.banned || await apply24hSelfBanIfNeeded(warnCount);
+
       setNotice(
-        `${data.reason}. Warning ${data.warning_count} of 5.`
+        bannedNow
+          ? '5 warnings reached. Your account is banned for 24 hours.'
+          : `${data.reason}. Warning ${warnCount} of 5.`
       );
 
-      if(data.banned) {
-        setTimeout(()=>homeView(),1200);
+      if(bannedNow) {
+        setTimeout(()=>homeView(),1400);
       }
 
     } else if(data?.status==='banned') {
-      setNotice('This account is restricted.');
+      await apply24hSelfBanIfNeeded(5);
+      setNotice('This account is banned for 24 hours.');
+      setTimeout(()=>homeView(),1400);
 
     } else if(data?.status==='invalid') {
       setNotice('Enter a message of 1–1000 characters.');
@@ -1830,18 +1968,59 @@ async function leaveChat(continueMatching=false) {
 }
 
 function showChatMenu() {
-  const action=prompt(
-    'Type REPORT to report this stranger, or CANCEL.'
-  );
+  if (!chatId) return;
+  ensureChatEnhancementStyles();
+  $('#reportModal')?.remove();
 
-  if(action?.trim().toLowerCase()==='report') {
-    reportUser();
-  }
+  const reasons = ['Abusive / vulgar', 'Harassment', 'Spam / links', 'Underage / unsafe'];
+  let selectedReason = reasons[0];
+
+  const overlay = document.createElement('div');
+  overlay.className = 'eu-confirm-backdrop';
+  overlay.id = 'reportModal';
+
+  overlay.innerHTML = `
+    <div class="eu-confirm-card" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+      <h3 id="reportTitle">Report stranger</h3>
+      <p>Select a reason or write details. Reports help keep EU Stranger safe.</p>
+      <div class="eu-report-reasons" id="reportChips">
+        ${reasons.map((r, i) =>
+          `<button type="button" class="eu-report-chip ${i === 0 ? 'active' : ''}" data-reason="${esc(r)}">${esc(r)}</button>`
+        ).join('')}
+      </div>
+      <input type="text" class="eu-report-input" id="reportDetails" maxlength="240" placeholder="Optional details…">
+      <div class="eu-confirm-actions">
+        <button type="button" class="eu-confirm-cancel" id="reportCancel">Cancel</button>
+        <button type="button" class="eu-confirm-yes" id="reportSubmit">Submit report</button>
+      </div>
+    </div>
+  `;
+
+  document.body.append(overlay);
+
+  const close = () => overlay.remove();
+  overlay.addEventListener('click', e => {
+    if (e.target === overlay) close();
+  });
+  overlay.querySelector('#reportCancel')?.addEventListener('click', close);
+
+  overlay.querySelectorAll('.eu-report-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      overlay.querySelectorAll('.eu-report-chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      selectedReason = chip.dataset.reason;
+    });
+  });
+
+  overlay.querySelector('#reportSubmit')?.addEventListener('click', async () => {
+    const extra = overlay.querySelector('#reportDetails')?.value.trim();
+    const finalReason = extra ? `${selectedReason}: ${extra}` : selectedReason;
+    close();
+    await reportUser(finalReason);
+  });
 }
 
-async function reportUser() {
-  const reason=prompt('Why are you reporting this stranger?');
-
+async function reportUser(reason) {
   if(!reason?.trim()||!chatId)return;
 
   const {error}=await supabase.rpc('report_chat_user',{
@@ -1852,7 +2031,7 @@ async function reportUser() {
   if(error) {
     setNotice(error.message);
   } else {
-    alert('Report submitted. Thank you.');
+    setNotice('Report submitted. Thank you.', 'success');
     await leaveChat(false);
   }
 }
@@ -1942,4 +2121,3 @@ function showInfo(type) {
 }
 
 homeView();
- 
