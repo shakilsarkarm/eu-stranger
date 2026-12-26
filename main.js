@@ -40,6 +40,8 @@ function ensureChatEnhancementStyles() {
     .message-row {
       display:flex !important;
       width:100%;
+      position:relative;
+      touch-action:pan-y;
     }
 
     .message-row.mine {
@@ -50,6 +52,32 @@ function ensureChatEnhancementStyles() {
       justify-content:flex-start !important;
     }
 
+    .message-row .swipe-reply-hint {
+      position:absolute;
+      left:6px;
+      top:50%;
+      transform:translateY(-50%) scale(.8);
+      opacity:0;
+      font-size:15px;
+      pointer-events:none;
+      transition:opacity .14s ease, transform .14s ease;
+    }
+
+    .message-row.swiping .swipe-reply-hint {
+      opacity:.85;
+      transform:translateY(-50%) scale(1);
+    }
+
+    .message-row .bubble {
+      position:relative;
+      transition:transform .16s ease;
+      padding-right:34px;
+    }
+
+    .message-row.swiping .bubble {
+      transition:none;
+    }
+
     .message-row.mine .bubble {
       margin-left:auto !important;
       margin-right:0 !important;
@@ -58,6 +86,36 @@ function ensureChatEnhancementStyles() {
     .message-row.theirs .bubble {
       margin-left:0 !important;
       margin-right:auto !important;
+    }
+
+    .eu-react-corner {
+      position:absolute;
+      top:6px;
+      right:6px;
+      width:24px;
+      height:24px;
+      border:0;
+      border-radius:999px;
+      background:rgba(255,255,255,.55);
+      color:#2b2340;
+      font-size:13px;
+      line-height:1;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      cursor:pointer;
+      opacity:.72;
+      transition:opacity .15s ease, transform .15s ease;
+    }
+
+    .eu-react-corner:hover,
+    .bubble:hover .eu-react-corner {
+      opacity:1;
+      transform:scale(1.06);
+    }
+
+    .message-tools {
+      display:none !important;
     }
 
     .eu-chat-ended {
@@ -687,13 +745,62 @@ async function loadMessages(initial=false) {
   }
 }
 
+function attachSwipeToReply(row, bubble, message) {
+  let startX = 0;
+  let startY = 0;
+  let currentDx = 0;
+  let tracking = false;
+  const threshold = 58;
+
+  const reset = () => {
+    tracking = false;
+    currentDx = 0;
+    row.classList.remove('swiping');
+    bubble.style.transform = '';
+  };
+
+  row.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) return;
+    if (e.target.closest('.eu-react-corner, .reaction')) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    currentDx = 0;
+    tracking = true;
+  }, { passive:true });
+
+  row.addEventListener('touchmove', e => {
+    if (!tracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+
+    if (Math.abs(dy) > Math.abs(dx) && currentDx === 0) {
+      tracking = false;
+      return;
+    }
+
+    if (dx > 0) {
+      currentDx = Math.min(dx, 86);
+      row.classList.add('swiping');
+      bubble.style.transform = `translateX(${currentDx}px)`;
+    }
+  }, { passive:true });
+
+  row.addEventListener('touchend', () => {
+    if (!tracking) return;
+    const triggered = currentDx >= threshold;
+    reset();
+    if (triggered) setReply(message);
+  });
+
+  row.addEventListener('touchcancel', reset);
+}
+
 async function renderMessage(m) {
   if (currentView !== 'chat' || m.chat_id !== chatId) return;
 
   const box = $('#messages');
   if (!box) return;
 
-  // Prevent duplicate renders from realtime + polling race conditions
   if (
     renderedMessageIds.has(m.id) ||
     renderingMessageIds.has(m.id) ||
@@ -734,7 +841,6 @@ async function renderMessage(m) {
       .select('user_id,emoji')
       .eq('message_id',m.id);
 
-    // Re-check right before appending in case view changed during await
     if (
       currentView !== 'chat' ||
       m.chat_id !== chatId ||
@@ -750,7 +856,10 @@ async function renderMessage(m) {
     el.dataset.messageId = m.id;
 
     el.innerHTML = `
+      <span class="swipe-reply-hint" aria-hidden="true">↩</span>
       <div class="bubble ${mine?'mine':'theirs'}">
+        <button type="button" class="eu-react-corner" data-react="${m.id}" aria-label="React">☺</button>
+
         ${reply}
 
         <div class="bubble-body">${esc(m.body)}</div>
@@ -767,12 +876,6 @@ async function renderMessage(m) {
         </div>
 
         ${renderReactions(reactions||[],m.id)}
-
-        <div class="message-tools">
-          <button type="button" data-reply="${m.id}">↩ Reply</button>
-          <button type="button" data-react="${m.id}">☺ React</button>
-          <button type="button" data-copy="${m.id}">Copy</button>
-        </div>
       </div>
     `;
 
@@ -784,21 +887,20 @@ async function renderMessage(m) {
       lastMessageId = m.id;
     }
 
-    el.querySelector('[data-reply]')
-      ?.addEventListener('click',()=>setReply(m));
+    const bubble = el.querySelector('.bubble');
+    attachSwipeToReply(el, bubble, m);
 
     el.querySelector('[data-react]')
       ?.addEventListener('click',()=>showReactions(m.id));
 
-    el.querySelector('[data-copy]')
-      ?.addEventListener('click',async()=>{
-        try {
-          await navigator.clipboard.writeText(m.body);
-          setNotice('Message copied','success');
-        } catch {
-          setNotice('Copy is not available in this browser.');
-        }
-      });
+    bubble?.addEventListener('dblclick',async()=>{
+      try {
+        await navigator.clipboard.writeText(m.body);
+        setNotice('Message copied','success');
+      } catch {
+        setNotice('Copy is not available in this browser.');
+      }
+    });
 
     el.querySelectorAll('[data-reaction]').forEach(b=>{
       b.addEventListener('click',()=>toggleReaction(m.id,b.dataset.reaction));
