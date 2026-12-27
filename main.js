@@ -133,7 +133,6 @@ function bindEmojiPickerEvents() {
   picker.querySelectorAll('[data-emoji]').forEach((btn) => btn.addEventListener('click', () => insertEmoji(btn.dataset.emoji)));
   picker.querySelector('#closeEmojiPicker')?.addEventListener('click', () => { picker.hidden = true; delete picker.dataset.reactMessageId; });
 }
-
 function ensureChatEnhancementStyles() {
   if (document.getElementById('eu-chat-enhancements')) return;
   const style = document.createElement('style');
@@ -430,13 +429,6 @@ async function startMatching(fromHomeDirect = false) {
   }
 }
 
-async function verifyRoomMembership(roomId) {
-        if (data?.status === 'matched' && data.chat_id) {
-        stopTimers();
-        chatId = data.chat_id;
-        await openChat();
-    }
-  
 async function matchNext() {
   stopTimers(); await removeChatChannels(); resetMessageTracking();
   currentView = 'matching'; chatId = null; chatEnded = false; matchingBusy = false; leavingBusy = false;
@@ -451,11 +443,6 @@ async function matchNext() {
       if (error) throw error;
       if (data?.status === 'banned') throw new Error('This account is temporarily banned.');
       if (data?.status === 'matched' && data.chat_id) {
-        const valid = await verifyRoomMembership(data.chat_id);
-        if (!valid) {
-          if ($('#matchStatus')) $('#matchStatus').textContent = 'Waiting for another person who is online.';
-          return;
-        }
         stopTimers();
         chatId = data.chat_id;
         await openChat();
@@ -515,7 +502,6 @@ async function openChat() {
     await safeRpc(supabase, 'eu_heartbeat');
   }, 15000);
 }
-
 function attachReplyGestures(el, m) {
   let startX = 0, startY = 0, dx = 0, tracking = false, pressTimer = null, longPressed = false;
   const bubble = el.querySelector('.bubble');
@@ -624,6 +610,7 @@ function renderReactions(rows, id) {
   if (!unique.length) return '';
   return `<div class="reactions">${unique.map((e) => `<button type="button" class="reaction ${rows.some((r) => r.emoji === e && r.user_id === user.id) ? 'selected' : ''}" data-reaction="${esc(e)}" data-for="${id}">${esc(e)} ${rows.filter((r) => r.emoji === e).length}</button>`).join('')}</div>`;
 }
+
 async function subscribeChat() {
   await removeChatChannels();
   const id = chatId;
@@ -702,7 +689,6 @@ function showReactions(id, anchorEl) {
 async function toggleReaction(id, emoji) { const { error } = await safeRpc(supabase, 'toggle_message_reaction', { p_message_id: id, p_emoji: emoji }); if (error) setNotice(error.message); else { setNotice('', 'success'); await refreshReactions(id); } }
 function toggleEmojiPicker() { const p = $('#emojiPicker'); if (!p) return; delete p.dataset.reactMessageId; const nextHidden = !p.hidden; p.hidden = nextHidden; if (!nextHidden) { p.innerHTML = buildEmojiPickerHtml(Number(p.dataset.tabIndex || 0)); bindEmojiPickerEvents(); } }
 async function insertEmoji(e) { saveRecentEmoji(e); const p = $('#emojiPicker'); const mid = p?.dataset.reactMessageId; if (mid) { delete p.dataset.reactMessageId; p.hidden = true; await toggleReaction(mid, e); return; } const i = $('#messageInput'); i.value += e; i.focus(); }
-
 let typingSentAt = 0;
 async function sendTyping() { if (!chatChannel || Date.now() - typingSentAt < 900) return; typingSentAt = Date.now(); try { await chatChannel.send({ type: 'broadcast', event: 'typing', payload: { user_id: user.id } }); } catch (_) {} }
 
