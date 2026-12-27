@@ -290,7 +290,6 @@ async function joinSitePresence() {
     .on('presence', { event: 'leave' }, syncCount)
     .subscribe(async (status) => { if (status === 'SUBSCRIBED') { await presenceChannel.track({ user_id: user.id, view: currentView, at: Date.now() }); syncCount(); } });
 }
-
 function closeReactionBar() { activeReactionBar?.remove(); activeReactionBar = null; }
 function closeReactionTray() { activeReactionTray?.remove(); activeReactionTray = null; }
 function resetLeaveConfirm() { leaveConfirmArmed = false; clearTimeout(leaveConfirmTimer); leaveConfirmTimer = null; const btn = $('#leaveBtn'); if (btn) { btn.textContent = 'Leave chat'; btn.classList.remove('armed'); } }
@@ -431,6 +430,15 @@ async function startMatching(fromHomeDirect = false) {
   }
 }
 
+async function verifyRoomMembership(roomId) {
+  if (!roomId || !user) return false;
+  const { data: room } = await supabase.from('chats').select('id,status').eq('id', roomId).maybeSingle();
+  if (!room || room.status !== 'active') return false;
+  const { data: members } = await supabase.from('chat_members').select('user_id,active').eq('chat_id', roomId).eq('active', true);
+  const uniqueIds = new Set((members || []).map((m) => m.user_id));
+  return uniqueIds.has(user.id) && uniqueIds.size >= 2;
+}
+
 async function matchNext() {
   stopTimers(); await removeChatChannels(); resetMessageTracking();
   currentView = 'matching'; chatId = null; chatEnded = false; matchingBusy = false; leavingBusy = false;
@@ -445,6 +453,11 @@ async function matchNext() {
       if (error) throw error;
       if (data?.status === 'banned') throw new Error('This account is temporarily banned.');
       if (data?.status === 'matched' && data.chat_id) {
+        const valid = await verifyRoomMembership(data.chat_id);
+        if (!valid) {
+          if ($('#matchStatus')) $('#matchStatus').textContent = 'Waiting for another person who is online.';
+          return;
+        }
         stopTimers();
         chatId = data.chat_id;
         await openChat();
@@ -518,10 +531,7 @@ function attachReplyGestures(el, m) {
     el.classList.add('swiping');
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
-      if (tracking && Math.abs(dx) < 8) {
-        longPressed = true;
-        setReplyTarget(m);
-      }
+      if (tracking && Math.abs(dx) < 8) { longPressed = true; setReplyTarget(m); }
     }, 450);
   }, { passive: true });
 
@@ -545,15 +555,12 @@ function attachReplyGestures(el, m) {
     tracking = false;
     el.classList.remove('swiping');
     const shouldReply = dx >= 46;
-    dx = 0;
-    el.style.transform = '';
-    el.classList.remove('reply-ready');
+    dx = 0; el.style.transform = ''; el.classList.remove('reply-ready');
     if (shouldReply && !longPressed) setReplyTarget(m);
   };
 
   el.addEventListener('touchend', finishTouch);
   el.addEventListener('touchcancel', finishTouch);
-
   bubble.addEventListener('click', (e) => {
     if (e.target.closest('[data-react], [data-reaction]')) return;
     if (longPressed) { longPressed = false; return; }
@@ -619,7 +626,6 @@ function renderReactions(rows, id) {
   if (!unique.length) return '';
   return `<div class="reactions">${unique.map((e) => `<button type="button" class="reaction ${rows.some((r) => r.emoji === e && r.user_id === user.id) ? 'selected' : ''}" data-reaction="${esc(e)}" data-for="${id}">${esc(e)} ${rows.filter((r) => r.emoji === e).length}</button>`).join('')}</div>`;
 }
-
 async function subscribeChat() {
   await removeChatChannels();
   const id = chatId;
@@ -646,9 +652,7 @@ async function subscribeChat() {
 
   chatChannel = supabase.channel(`eu-chat-${id}`)
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'chats', filter: `id=eq.${id}` }, (p) => {
-      if (chatId === id && p.new?.id === id && p.new?.status === 'ended') {
-        strangerLeft();
-      }
+      if (chatId === id && p.new?.id === id && p.new?.status === 'ended') strangerLeft();
     })
     .on('broadcast', { event: 'typing' }, (p) => {
       if (chatId !== id) return;
@@ -726,16 +730,11 @@ async function sendMessage(e) {
     const { data, error } = await safeRpc(supabase, 'send_chat_message', { p_chat_id: chatId, p_body: body, p_reply_to: replyTarget?.id || null });
     if (error) throw error;
     if (data?.status === 'sent') {
-      input.value = '';
-      clearReply();
-      setNotice('', 'success');
-      await loadMessages(false);
+      input.value = ''; clearReply(); setNotice('', 'success'); await loadMessages(false);
     } else {
       const reason = data?.reason || 'Message was not accepted.';
       setNotice(reason);
-      if (/ended|inactive|member|not found|closed/i.test(reason)) {
-        strangerLeft('This chat session is no longer active.');
-      }
+      if (/ended|inactive|member|not found|closed/i.test(reason)) strangerLeft('This chat session is no longer active.');
     }
   } catch (err) { setNotice(err.message || 'Message could not be sent.'); }
   finally { sendingBusy = false; if ($('#messageInput')) $('#messageInput').disabled = chatEnded; if ($('#sendBtn')) $('#sendBtn').disabled = chatEnded; if (!chatEnded) input?.focus(); }
@@ -750,54 +749,30 @@ async function markIncomingSeen() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && currentView === 'chat') { loadMessages(false); markIncomingSeen(); } });
 
 function confirmNext(e) {
-  e?.preventDefault();
-  e?.stopPropagation();
+  e?.preventDefault(); e?.stopPropagation();
   if (chatEnded) { resetNextConfirm(); leaveChat(true); return; }
   const btn = $('#nextBtn'); if (!btn) return;
-  if (!nextConfirmArmed) {
-    resetLeaveConfirm();
-    nextConfirmArmed = true; btn.textContent = 'Sure, next?'; btn.classList.add('armed');
-    clearTimeout(nextConfirmTimer); nextConfirmTimer = setTimeout(resetNextConfirm, 4500);
-    return;
-  }
-  resetNextConfirm();
-  leaveChat(true);
+  if (!nextConfirmArmed) { resetLeaveConfirm(); nextConfirmArmed = true; btn.textContent = 'Sure, next?'; btn.classList.add('armed'); clearTimeout(nextConfirmTimer); nextConfirmTimer = setTimeout(resetNextConfirm, 4500); return; }
+  resetNextConfirm(); leaveChat(true);
 }
 
 function confirmLeave(e) {
-  e?.preventDefault();
-  e?.stopPropagation();
+  e?.preventDefault(); e?.stopPropagation();
   const btn = $('#leaveBtn'); if (!btn) return;
-  if (!leaveConfirmArmed) {
-    resetNextConfirm();
-    leaveConfirmArmed = true; btn.textContent = 'Sure?'; btn.classList.add('armed');
-    clearTimeout(leaveConfirmTimer); leaveConfirmTimer = setTimeout(resetLeaveConfirm, 4500);
-    return;
-  }
-  resetLeaveConfirm();
-  leaveChat(false);
+  if (!leaveConfirmArmed) { resetNextConfirm(); leaveConfirmArmed = true; btn.textContent = 'Sure?'; btn.classList.add('armed'); clearTimeout(leaveConfirmTimer); leaveConfirmTimer = setTimeout(resetLeaveConfirm, 4500); return; }
+  resetLeaveConfirm(); leaveChat(false);
 }
 
 async function leaveChat(continueMatching = false) {
   if (leavingBusy) return;
   leavingBusy = true;
   const oldId = chatId;
-  stopTimers();
-  matchingBusy = false;
-  chatEnded = false;
-  chatId = null;
-  roomOpenedAt = null;
-  replyTarget = null;
+  stopTimers(); matchingBusy = false; chatEnded = false; chatId = null; roomOpenedAt = null; replyTarget = null;
   resetMessageTracking();
   await removeChatChannels();
-
-  if (oldId && supabase) {
-    await safeRpc(supabase, 'leave_chat', { p_chat_id: oldId });
-  }
+  if (oldId && supabase) await safeRpc(supabase, 'leave_chat', { p_chat_id: oldId });
   leavingBusy = false;
-
-  if (continueMatching) await matchNext();
-  else homeView();
+  if (continueMatching) await matchNext(); else homeView();
 }
 
 function showChatMenu() {
@@ -818,9 +793,7 @@ function showChatMenu() {
     const { data: members } = await supabase.from('chat_members').select('user_id').eq('chat_id', chatId).neq('user_id', user.id).limit(1);
     const targetUid = members?.[0]?.user_id || null;
     const { error } = await safeRpc(supabase, 'report_chat_user', { p_chat_id: chatId, p_reason: finalReason });
-    if (error && targetUid) {
-      try { await supabase.from('reports').insert({ reported_user_id: targetUid, reporter_user_id: user.id, chat_id: chatId, reason: finalReason, source: 'manual_menu', status: 'pending' }); } catch (_) {}
-    }
+    if (error && targetUid) { try { await supabase.from('reports').insert({ reported_user_id: targetUid, reporter_user_id: user.id, chat_id: chatId, reason: finalReason, source: 'manual_menu', status: 'pending' }); } catch (_) {} }
     await leaveChat(false);
   });
 }
@@ -867,7 +840,6 @@ async function renderAdminDashboard(activeTab = 'reports') {
   const statsRows = statsRes.data || [];
   const reports = reportsRes.data || [];
   const profiles = profilesRes.data || [];
-
   const statMap = Object.fromEntries(statsRows.map((r) => [r.stat_date, Number(r.peak_active_members || 0)]));
   const todayCount = Math.max(peakActiveMembersToday, statMap[dToday] || 0);
   const yesterdayCount = statMap[dYesterday] || 0;
@@ -885,8 +857,7 @@ async function renderAdminDashboard(activeTab = 'reports') {
       const id = btn.dataset.rev, status = btn.dataset.st, note = body.querySelector(`[data-rnote="${id}"]`)?.value.trim() || '';
       const { error } = await safeRpc(client, 'admin_review_report', { p_report_id: id, p_status: status, p_note: note });
       if (error) return setAdmMsg(error.message, true);
-      setAdmMsg('Report updated.');
-      renderAdminDashboard('reports');
+      setAdmMsg('Report updated.'); renderAdminDashboard('reports');
     }));
   } else {
     body.innerHTML = `<div class="eu-table-wrap"><table class="eu-table"><thead><tr><th>User ID</th><th>Warns</th><th>State</th><th>Ban (Min) & Actions</th></tr></thead><tbody>${profiles.map((p) => {
@@ -899,16 +870,11 @@ async function renderAdminDashboard(activeTab = 'reports') {
       const mins = Math.max(1, Number(body.querySelector(`[data-minutes="${uid}"]`)?.value || 60));
       const { error } = await safeRpc(client, 'admin_set_user_ban', { p_user_id: uid, p_action: act, p_minutes: mins });
       if (error) return setAdmMsg(error.message, true);
-      setAdmMsg(act === 'unban' ? 'User unbanned.' : `Action applied (${act}).`);
-      renderAdminDashboard('users');
+      setAdmMsg(act === 'unban' ? 'User unbanned.' : `Action applied (${act}).`); renderAdminDashboard('users');
     }));
   }
 
-  $('#toggleDebugFilter')?.addEventListener('click', () => {
-    if (activeTab === 'reports') adminIncludeResolved = !adminIncludeResolved;
-    else adminIncludeInactive = !adminIncludeInactive;
-    renderAdminDashboard(activeTab);
-  });
+  $('#toggleDebugFilter')?.addEventListener('click', () => { if (activeTab === 'reports') adminIncludeResolved = !adminIncludeResolved; else adminIncludeInactive = !adminIncludeInactive; renderAdminDashboard(activeTab); });
   document.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => renderAdminDashboard(btn.dataset.tab)));
   $('#admRefresh')?.addEventListener('click', () => renderAdminDashboard(activeTab));
   $('#admLogout')?.addEventListener('click', async () => { await client.auth.signOut(); window.location.hash = ''; location.reload(); });
