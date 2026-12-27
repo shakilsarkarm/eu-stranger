@@ -8,6 +8,7 @@ const RULES_ACCEPTED_KEY = 'eu-rules-accepted-v1';
 const app = document.querySelector('#app');
 
 let supabase, adminSupabase, user, chatId = null;
+let lastChatId = null;
 let currentView = 'home';
 let matchTimer = null, heartbeatTimer = null, messagePollTimer = null;
 let messageChannel = null, chatChannel = null, presenceChannel = null;
@@ -443,8 +444,13 @@ async function matchNext() {
       if (error) throw error;
       if (data?.status === 'banned') throw new Error('This account is temporarily banned.');
       if (data?.status === 'matched' && data.chat_id) {
+        if (lastChatId && data.chat_id === lastChatId) {
+          if ($('#matchStatus')) $('#matchStatus').textContent = 'Looking for a different stranger…';
+          return;
+        }
         stopTimers();
         chatId = data.chat_id;
+        lastChatId = data.chat_id;
         await openChat();
       } else if (data?.status === 'waiting') {
         if ($('#matchStatus')) $('#matchStatus').textContent = 'You are in the queue.';
