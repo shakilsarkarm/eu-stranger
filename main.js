@@ -725,8 +725,18 @@ async function sendMessage(e) {
   try {
     const { data, error } = await safeRpc(supabase, 'send_chat_message', { p_chat_id: chatId, p_body: body, p_reply_to: replyTarget?.id || null });
     if (error) throw error;
-    if (data?.status === 'sent') { input.value = ''; clearReply(); setNotice('', 'success'); await loadMessages(false); }
-    else setNotice(data?.reason || 'Message was not accepted.');
+    if (data?.status === 'sent') {
+      input.value = '';
+      clearReply();
+      setNotice('', 'success');
+      await loadMessages(false);
+    } else {
+      const reason = data?.reason || 'Message was not accepted.';
+      setNotice(reason);
+      if (/ended|inactive|member|not found|closed/i.test(reason)) {
+        strangerLeft('This chat session is no longer active.');
+      }
+    }
   } catch (err) { setNotice(err.message || 'Message could not be sent.'); }
   finally { sendingBusy = false; if ($('#messageInput')) $('#messageInput').disabled = chatEnded; if ($('#sendBtn')) $('#sendBtn').disabled = chatEnded; if (!chatEnded) input?.focus(); }
 }
