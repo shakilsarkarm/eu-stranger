@@ -431,14 +431,12 @@ async function startMatching(fromHomeDirect = false) {
 }
 
 async function verifyRoomMembership(roomId) {
-  if (!roomId || !user) return false;
-  const { data: room } = await supabase.from('chats').select('id,status').eq('id', roomId).maybeSingle();
-  if (!room || room.status !== 'active') return false;
-  const { data: members } = await supabase.from('chat_members').select('user_id,active').eq('chat_id', roomId).eq('active', true);
-  const uniqueIds = new Set((members || []).map((m) => m.user_id));
-  return uniqueIds.has(user.id) && uniqueIds.size >= 2;
-}
-
+        if (data?.status === 'matched' && data.chat_id) {
+        stopTimers();
+        chatId = data.chat_id;
+        await openChat();
+    }
+  
 async function matchNext() {
   stopTimers(); await removeChatChannels(); resetMessageTracking();
   currentView = 'matching'; chatId = null; chatEnded = false; matchingBusy = false; leavingBusy = false;
